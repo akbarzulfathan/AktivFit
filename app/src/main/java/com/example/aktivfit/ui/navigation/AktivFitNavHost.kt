@@ -43,8 +43,8 @@ import com.example.aktivfit.ui.screens.auth.LoginScreen
 import com.example.aktivfit.ui.screens.auth.RegisterScreen
 import com.example.aktivfit.ui.screens.coaching.WarmUpAndCoachingScreen
 import com.example.aktivfit.ui.screens.coaching.WarmUpAndCoachingViewModel
+import com.example.aktivfit.ui.screens.explore.ExploreVenuesScreen
 import com.example.aktivfit.ui.screens.home.HomeScreen
-import com.example.aktivfit.ui.screens.placeholder.FeaturePlaceholderScreen
 import com.example.aktivfit.ui.screens.profile.ProfileScreen
 import com.example.aktivfit.ui.screens.shop.ShopScreen
 import com.example.aktivfit.ui.screens.workout.ActiveWorkoutScreen
@@ -283,11 +283,7 @@ private fun MainAppNavHost(
             }
 
             composable(route = AktivFitDestination.VENUES.route) {
-                FeaturePlaceholderScreen(
-                    title = "Lapangan & Jalur Lari",
-                    description = "Pencarian lapangan olahraga terdekat dengan Google Maps dan pembuat rute lari akan hadir di sini.",
-                    sessionBadge = "Siap diisi di Sesi 6",
-                    icon = AktivFitDestination.VENUES.selectedIcon,
+                ExploreVenuesScreen(
                     contentPadding = innerPadding
                 )
             }
