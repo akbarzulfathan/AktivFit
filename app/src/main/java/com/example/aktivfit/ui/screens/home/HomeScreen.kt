@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
@@ -45,14 +47,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.aktivfit.data.repository.MockDashboardRepository
 import com.example.aktivfit.domain.model.DashboardSummary
+import com.example.aktivfit.domain.model.UserProfile
 import com.example.aktivfit.ui.components.DailyTargetProgressRing
 import com.example.aktivfit.ui.components.GlassCard
 import com.example.aktivfit.ui.components.HeartRateCurveChart
@@ -66,6 +72,8 @@ fun HomeScreen(
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onProfileClick: () -> Unit,
+    userProfile: UserProfile? = null,
+    onOpenAdminDashboard: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
     viewModel: HomeViewModel = hiltViewModel()
@@ -79,6 +87,8 @@ fun HomeScreen(
         onToggleTheme = onToggleTheme,
         onProfileClick = onProfileClick,
         onRetry = viewModel::onRetry,
+        userProfile = userProfile,
+        onOpenAdminDashboard = onOpenAdminDashboard,
         contentPadding = contentPadding,
         modifier = modifier
     )
@@ -92,6 +102,8 @@ fun HomeScreenContent(
     onToggleTheme: () -> Unit,
     onProfileClick: () -> Unit,
     onRetry: () -> Unit,
+    userProfile: UserProfile? = null,
+    onOpenAdminDashboard: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     animateProgressRing: Boolean = true,
     modifier: Modifier = Modifier
@@ -188,20 +200,30 @@ fun HomeScreenContent(
                         onSearchQueryChange = onSearchQueryChange,
                         isDarkTheme = isDarkTheme,
                         onToggleTheme = onToggleTheme,
-                        userInitials = summary.userInitials,
+                        userInitials = userProfile?.initials ?: summary.userInitials,
+                        userPhotoUrl = userProfile?.photoUrl.orEmpty(),
                         onProfileClick = onProfileClick
                     )
                 }
 
                 item(key = "home_greeting_header") {
-                    GreetingAndDeviceHeader(summary = summary)
+                    GreetingAndDeviceHeader(
+                        summary = summary,
+                        overrideUserName = userProfile?.displayNameOrFallback
+                    )
+                }
+
+                if (userProfile?.isAdmin == true && onOpenAdminDashboard != null) {
+                    item(key = "home_admin_banner") {
+                        HomeAdminBanner(onClick = onOpenAdminDashboard)
+                    }
                 }
 
                 if (showStepsCard) {
                     item(key = "home_daily_target_ring") {
                         DailyTargetSection(
                             currentSteps = summary.currentSteps,
-                            targetSteps = summary.targetSteps,
+                            targetSteps = userProfile?.dailyStepTarget ?: summary.targetSteps,
                             animateOnStart = animateProgressRing
                         )
                     }
@@ -320,6 +342,7 @@ private fun HomeTopBar(
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     userInitials: String,
+    userPhotoUrl: String = "",
     onProfileClick: () -> Unit
 ) {
     val extendedColors = AktivFitTheme.colors
@@ -435,20 +458,89 @@ private fun HomeTopBar(
                 style = MaterialTheme.typography.labelLarge,
                 color = extendedColors.accentTeal
             )
+            if (userPhotoUrl.isNotBlank()) {
+                AsyncImage(
+                    model = userPhotoUrl,
+                    contentDescription = "Profil pengguna",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun GreetingAndDeviceHeader(summary: DashboardSummary) {
+private fun HomeAdminBanner(
+    onClick: () -> Unit
+) {
     val extendedColors = AktivFitTheme.colors
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(extendedColors.statusWarningContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AdminPanelSettings,
+                    contentDescription = null,
+                    tint = extendedColors.statusWarning,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Panel Admin (Kelola Konten)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = extendedColors.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Kelola olahraga, pemanasan, dan produk toko",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extendedColors.textSecondary
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                contentDescription = "Buka Panel Admin",
+                tint = extendedColors.accentTeal,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun GreetingAndDeviceHeader(
+    summary: DashboardSummary,
+    overrideUserName: String? = null
+) {
+    val extendedColors = AktivFitTheme.colors
+    val greetingName = overrideUserName?.takeIf { it.isNotBlank() } ?: summary.userName
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
-            text = "Halo, ${summary.userName}!",
+            text = "Halo, $greetingName!",
             style = MaterialTheme.typography.headlineLarge,
             color = extendedColors.textPrimary
         )

@@ -1,32 +1,187 @@
 package com.example.aktivfit.ui.navigation
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.aktivfit.AuthSessionState
+import com.example.aktivfit.domain.model.ThemeMode
+import com.example.aktivfit.domain.model.UserProfile
+import com.example.aktivfit.ui.screens.admin.AdminDashboardScreen
+import com.example.aktivfit.ui.screens.auth.LoginScreen
+import com.example.aktivfit.ui.screens.auth.RegisterScreen
 import com.example.aktivfit.ui.screens.home.HomeScreen
 import com.example.aktivfit.ui.screens.placeholder.FeaturePlaceholderScreen
+import com.example.aktivfit.ui.screens.profile.ProfileScreen
+import com.example.aktivfit.ui.theme.AktivFitTheme
+
+private const val ROUTE_AUTH_LOGIN = "auth_login"
+private const val ROUTE_AUTH_REGISTER = "auth_register"
+private const val ROUTE_ADMIN_DASHBOARD = "admin_dashboard"
 
 /**
- * Kerangka navigasi utama AktivFit berbasis [Scaffold] + [NavHost] dengan 5 tab Bottom Navigation.
+ * Kerangka navigasi tingkat aplikasi AktivFit berbasis status sesi autentikasi dan peran pengguna.
  */
 @Composable
 fun AktivFitNavHost(
+    authSessionState: AuthSessionState,
+    themeMode: ThemeMode,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    when (authSessionState) {
+        AuthSessionState.Checking -> {
+            AktivFitSessionSplash(modifier = modifier)
+        }
+
+        AuthSessionState.Unauthenticated -> {
+            AuthNavGraph(modifier = modifier)
+        }
+
+        is AuthSessionState.Authenticated -> {
+            MainAppNavHost(
+                userProfile = authSessionState.userProfile,
+                themeMode = themeMode,
+                isDarkTheme = isDarkTheme,
+                onToggleTheme = onToggleTheme,
+                onSelectThemeMode = onSelectThemeMode,
+                modifier = modifier
+            )
+        }
+    }
+}
+
+@Composable
+private fun AktivFitSessionSplash(
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(CircleShape)
+                    .background(extendedColors.accentTealContainer)
+                    .border(
+                        width = 1.5.dp,
+                        color = extendedColors.accentTeal.copy(alpha = 0.45f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.DirectionsRun,
+                    contentDescription = "AktivFit",
+                    tint = extendedColors.accentTeal,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "AktivFit",
+                style = MaterialTheme.typography.headlineMedium,
+                color = extendedColors.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Memeriksa sesi akun Anda...",
+                style = MaterialTheme.typography.bodySmall,
+                color = extendedColors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            CircularProgressIndicator(
+                modifier = Modifier.size(28.dp),
+                strokeWidth = 2.5.dp,
+                color = extendedColors.accentTeal
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthNavGraph(
+    modifier: Modifier = Modifier,
+    navController: NavHostController = rememberNavController()
+) {
+    NavHost(
+        navController = navController,
+        startDestination = ROUTE_AUTH_LOGIN,
+        modifier = modifier.fillMaxSize()
+    ) {
+        composable(route = ROUTE_AUTH_LOGIN) {
+            LoginScreen(
+                onNavigateToRegister = {
+                    navController.navigate(ROUTE_AUTH_REGISTER) {
+                        launchSingleTop = true
+                    }
+                }
+            )
+        }
+
+        composable(route = ROUTE_AUTH_REGISTER) {
+            RegisterScreen(
+                onNavigateToLogin = {
+                    navController.popBackStack()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MainAppNavHost(
+    userProfile: UserProfile,
+    themeMode: ThemeMode,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit,
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController()
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    val bottomBarRoutes = AktivFitDestination.entries.map { it.route }.toSet()
+    val showBottomBar = currentRoute in bottomBarRoutes
 
     val navigateToTab: (AktivFitDestination) -> Unit = { destination ->
         if (currentRoute != destination.route) {
@@ -40,14 +195,24 @@ fun AktivFitNavHost(
         }
     }
 
+    val openAdminDashboard: () -> Unit = {
+        if (userProfile.isAdmin && currentRoute != ROUTE_ADMIN_DASHBOARD) {
+            navController.navigate(ROUTE_ADMIN_DASHBOARD) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            AktivFitBottomBar(
-                currentRoute = currentRoute,
-                onSelectDestination = navigateToTab
-            )
+            if (showBottomBar) {
+                AktivFitBottomBar(
+                    currentRoute = currentRoute,
+                    onSelectDestination = navigateToTab
+                )
+            }
         }
     ) { innerPadding ->
         NavHost(
@@ -60,6 +225,8 @@ fun AktivFitNavHost(
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = onToggleTheme,
                     onProfileClick = { navigateToTab(AktivFitDestination.PROFILE) },
+                    userProfile = userProfile,
+                    onOpenAdminDashboard = if (userProfile.isAdmin) openAdminDashboard else null,
                     contentPadding = innerPadding
                 )
             }
@@ -95,13 +262,24 @@ fun AktivFitNavHost(
             }
 
             composable(route = AktivFitDestination.PROFILE.route) {
-                FeaturePlaceholderScreen(
-                    title = "Profil & Pengaturan",
-                    description = "Pengelolaan biodata, foto profil, pengaturan tema terperinci, dan akun pengguna akan hadir di sini.",
-                    sessionBadge = "Siap diisi di Sesi 3",
-                    icon = AktivFitDestination.PROFILE.selectedIcon,
+                ProfileScreen(
+                    themeMode = themeMode,
+                    onSelectThemeMode = onSelectThemeMode,
+                    onOpenAdminDashboard = openAdminDashboard,
                     contentPadding = innerPadding
                 )
+            }
+
+            composable(route = ROUTE_ADMIN_DASHBOARD) {
+                if (userProfile.isAdmin) {
+                    AdminDashboardScreen(
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                } else {
+                    LaunchedEffect(Unit) {
+                        navController.popBackStack()
+                    }
+                }
             }
         }
     }

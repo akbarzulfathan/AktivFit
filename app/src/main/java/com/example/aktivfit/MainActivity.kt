@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val themeMode by mainViewModel.themeMode.collectAsStateWithLifecycle()
+            val authSessionState by mainViewModel.authSessionState.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val isDarkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -32,8 +33,11 @@ class MainActivity : ComponentActivity() {
 
             AktivFitTheme(darkTheme = isDarkTheme) {
                 AktivFitNavHost(
+                    authSessionState = authSessionState,
+                    themeMode = themeMode,
                     isDarkTheme = isDarkTheme,
-                    onToggleTheme = { mainViewModel.toggleTheme(currentlyDark = isDarkTheme) }
+                    onToggleTheme = { mainViewModel.toggleTheme(currentlyDark = isDarkTheme) },
+                    onSelectThemeMode = mainViewModel::setThemeMode
                 )
             }
         }

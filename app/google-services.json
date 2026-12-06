@@ -12,7 +12,20 @@
           "package_name": "com.example.aktivfit"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "898631608735-rkv1kjqbau0qvrckdjhj9p4mr1m0l7of.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.aktivfit",
+            "certificate_hash": "dc0b745e13adbe738cd8fc183cdf19679952159a"
+          }
+        },
+        {
+          "client_id": "898631608735-caf0kardk81dc0i6e222ha1fes2go534.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyCcFpm4kN9Rg8NcgytbLoOLaRuebdy7yAU"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "898631608735-caf0kardk81dc0i6e222ha1fes2go534.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
