@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "898631608735",
+    "project_id": "aktivfit-7c9af",
+    "storage_bucket": "aktivfit-7c9af.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:898631608735:android:2c71a4bb69b8b45c1c75aa",
+        "android_client_info": {
+          "package_name": "com.example.aktivfit"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCcFpm4kN9Rg8NcgytbLoOLaRuebdy7yAU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
