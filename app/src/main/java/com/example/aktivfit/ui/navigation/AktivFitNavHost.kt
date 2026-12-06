@@ -47,6 +47,8 @@ import com.example.aktivfit.ui.screens.home.HomeScreen
 import com.example.aktivfit.ui.screens.placeholder.FeaturePlaceholderScreen
 import com.example.aktivfit.ui.screens.profile.ProfileScreen
 import com.example.aktivfit.ui.screens.shop.ShopScreen
+import com.example.aktivfit.ui.screens.workout.ActiveWorkoutScreen
+import com.example.aktivfit.ui.screens.workout.ActiveWorkoutViewModel
 import com.example.aktivfit.ui.theme.AktivFitTheme
 
 private const val ROUTE_AUTH_LOGIN = "auth_login"
@@ -55,6 +57,12 @@ private const val ROUTE_ADMIN_DASHBOARD = "admin_dashboard"
 private const val ROUTE_WARMUP_COACHING_BASE = "warmup_coaching"
 private const val ROUTE_WARMUP_COACHING =
     "$ROUTE_WARMUP_COACHING_BASE?sport={${WarmUpAndCoachingViewModel.ARG_SPORT_CATEGORY}}"
+private const val ROUTE_ACTIVE_WORKOUT_BASE = "active_workout"
+private const val ROUTE_ACTIVE_WORKOUT =
+    ROUTE_ACTIVE_WORKOUT_BASE +
+        "?${ActiveWorkoutViewModel.ARG_SPORT_NAME}={${ActiveWorkoutViewModel.ARG_SPORT_NAME}}" +
+        "&${ActiveWorkoutViewModel.ARG_CALORIES_PER_MIN}={${ActiveWorkoutViewModel.ARG_CALORIES_PER_MIN}}" +
+        "&${ActiveWorkoutViewModel.ARG_IS_OUTDOOR}={${ActiveWorkoutViewModel.ARG_IS_OUTDOOR}}"
 
 /**
  * Kerangka navigasi tingkat aplikasi AktivFit berbasis status sesi autentikasi dan peran pengguna.
@@ -225,6 +233,18 @@ private fun MainAppNavHost(
         }
     }
 
+    val openActiveWorkout: (com.example.aktivfit.domain.model.SportItem) -> Unit = { sport ->
+        val encodedName = Uri.encode(sport.name.trim().ifEmpty { "Olahraga" })
+        val safeCalories = sport.caloriesPerMinute.coerceAtLeast(1)
+        val route = "$ROUTE_ACTIVE_WORKOUT_BASE" +
+            "?${ActiveWorkoutViewModel.ARG_SPORT_NAME}=$encodedName" +
+            "&${ActiveWorkoutViewModel.ARG_CALORIES_PER_MIN}=$safeCalories" +
+            "&${ActiveWorkoutViewModel.ARG_IS_OUTDOOR}=${sport.isOutdoor}"
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -257,6 +277,7 @@ private fun MainAppNavHost(
             composable(route = AktivFitDestination.ACTIVITY.route) {
                 SportCatalogScreen(
                     onOpenWarmUpAndCoaching = openWarmUpAndCoaching,
+                    onStartWorkout = openActiveWorkout,
                     contentPadding = innerPadding
                 )
             }
@@ -297,6 +318,28 @@ private fun MainAppNavHost(
                 )
             ) {
                 WarmUpAndCoachingScreen(
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(
+                route = ROUTE_ACTIVE_WORKOUT,
+                arguments = listOf(
+                    navArgument(ActiveWorkoutViewModel.ARG_SPORT_NAME) {
+                        type = NavType.StringType
+                        defaultValue = "Lari"
+                    },
+                    navArgument(ActiveWorkoutViewModel.ARG_CALORIES_PER_MIN) {
+                        type = NavType.IntType
+                        defaultValue = 8
+                    },
+                    navArgument(ActiveWorkoutViewModel.ARG_IS_OUTDOOR) {
+                        type = NavType.BoolType
+                        defaultValue = true
+                    }
+                )
+            ) {
+                ActiveWorkoutScreen(
                     onNavigateBack = { navController.popBackStack() }
                 )
             }

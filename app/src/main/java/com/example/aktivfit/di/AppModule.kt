@@ -9,6 +9,9 @@ import com.example.aktivfit.data.local.DataStoreThemePreferencesRepository
 import com.example.aktivfit.data.local.ThemePreferencesRepository
 import com.example.aktivfit.data.repository.MockDashboardRepository
 import com.example.aktivfit.domain.repository.DashboardRepository
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationServices
+import com.google.gson.Gson
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -47,5 +50,17 @@ object AppModule {
     @Singleton
     fun provideDashboardRepository(): DashboardRepository {
         return MockDashboardRepository()
+    }
+
+    @Provides
+    @Singleton
+    fun provideGson(): Gson = Gson()
+
+    @Provides
+    @Singleton
+    fun provideFusedLocationProviderClient(
+        @ApplicationContext context: Context
+    ): FusedLocationProviderClient {
+        return LocationServices.getFusedLocationProviderClient(context)
     }
 }

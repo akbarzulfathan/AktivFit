@@ -2,14 +2,21 @@ package com.example.aktivfit.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.aktivfit.data.local.db.AktivFitDatabase
 import com.example.aktivfit.data.local.db.dao.CoachingProgressDao
 import com.example.aktivfit.data.local.db.dao.ShopProductDao
 import com.example.aktivfit.data.local.db.dao.SportDao
 import com.example.aktivfit.data.local.db.dao.WarmUpDao
+import com.example.aktivfit.data.local.db.dao.WorkoutDao
 import com.example.aktivfit.data.repository.OfflineFirstCatalogRepository
+import com.example.aktivfit.data.repository.OfflineFirstWorkoutRepository
 import com.example.aktivfit.domain.repository.CatalogRepository
+import com.example.aktivfit.domain.repository.WorkoutRepository
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.gson.Gson
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -20,7 +27,37 @@ import javax.inject.Singleton
 private const val AKTIVFIT_DATABASE_NAME = "aktivfit_database"
 
 /**
- * Modul Hilt untuk penyediaan Room Database lokal, seluruh DAO, dan [CatalogRepository] offline-first.
+ * Migrasi aman versi 1 -> 2 untuk menambahkan tabel `workouts` tanpa menghapus cache Sesi 4.
+ * Definisi kolom, tipe SQLite, dan constraint NOT NULL identik 100% dengan [WorkoutEntity].
+ */
+private val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `workouts` (
+                `id` TEXT NOT NULL,
+                `userId` TEXT NOT NULL,
+                `sportName` TEXT NOT NULL,
+                `isOutdoor` INTEGER NOT NULL,
+                `durationSeconds` INTEGER NOT NULL,
+                `distanceMeters` REAL NOT NULL,
+                `avgPaceSecPerKm` INTEGER NOT NULL,
+                `caloriesBurned` INTEGER NOT NULL,
+                `avgHeartRate` INTEGER,
+                `routePoints` TEXT NOT NULL,
+                `source` TEXT NOT NULL,
+                `startedAt` INTEGER NOT NULL,
+                `finishedAt` INTEGER NOT NULL,
+                `isSyncedToCloud` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+    }
+}
+
+/**
+ * Modul Hilt untuk penyediaan Room Database lokal, seluruh DAO, [CatalogRepository], dan [WorkoutRepository].
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -36,6 +73,7 @@ object DatabaseModule {
             AktivFitDatabase::class.java,
             AKTIVFIT_DATABASE_NAME
         )
+            .addMigrations(MIGRATION_1_2)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -60,6 +98,10 @@ object DatabaseModule {
 
     @Provides
     @Singleton
+    fun provideWorkoutDao(database: AktivFitDatabase): WorkoutDao = database.workoutDao()
+
+    @Provides
+    @Singleton
     fun provideCatalogRepository(
         firestore: FirebaseFirestore,
         sportDao: SportDao,
@@ -73,6 +115,22 @@ object DatabaseModule {
             warmUpDao = warmUpDao,
             shopProductDao = shopProductDao,
             coachingProgressDao = coachingProgressDao
+        )
+    }
+
+    @Provides
+    @Singleton
+    fun provideWorkoutRepository(
+        workoutDao: WorkoutDao,
+        firestore: FirebaseFirestore,
+        firebaseAuth: FirebaseAuth,
+        gson: Gson
+    ): WorkoutRepository {
+        return OfflineFirstWorkoutRepository(
+            workoutDao = workoutDao,
+            firestore = firestore,
+            firebaseAuth = firebaseAuth,
+            gson = gson
         )
     }
 }

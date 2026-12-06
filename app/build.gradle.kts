@@ -77,6 +77,7 @@ dependencies {
 
     // Maps, Places & Location
     implementation(libs.bundles.maps)
+    implementation(libs.osmdroid.android)
 
     // CameraX & ML Kit OCR
     implementation(libs.bundles.camerax)

@@ -45,9 +45,9 @@ Dokumen ini adalah aturan wajib yang harus dipatuhi pada setiap sesi pengembanga
 ---
 
 ## 4. Keamanan, Izin & Stabilitas Android
-* **API Key & Rahasia:**
-  * **DILARANG** menulis API Key (`MAPS_API_KEY`, dll.) langsung di dalam kode Kotlin atau `AndroidManifest.xml`.
-  * Baca `MAPS_API_KEY` dari `local.properties` melalui Secrets Gradle Plugin / `BuildConfig`.
+* **Arsitektur Peta & API Key:**
+  * Peta aplikasi (Sesi 5 pelacakan rute & Sesi 6 eksplorasi lapangan/rute lari) menggunakan **OpenStreetMap (`osmdroid`) + Overpass API + OSRM API + Intent Google Maps** (gratis tanpa Google Maps API Key), sementara pelacakan GPS tetap memakai `FusedLocationProviderClient` (`play-services-location`).
+  * **DILARANG** menulis API Key atau rahasia pihak ketiga langsung di dalam kode Kotlin atau `AndroidManifest.xml`. Simpan rahasia opsional di `local.properties` bila diperlukan.
 * **Runtime Permissions:** Tangani izin sensitif (`ACCESS_FINE_LOCATION`, `CAMERA`, `POST_NOTIFICATIONS`) secara elegan di Compose dengan penjelasan manfaat izin sebelum meminta akses dan fallback yang aman jika ditolak.
 * **Offline-First & Error Handling:**
   * Simpan riwayat latihan dan log harian di Room Database agar tetap bisa dibuka tanpa internet.

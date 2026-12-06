@@ -44,6 +44,7 @@ mapsCompose = "6.2.1"
 playServicesMaps = "19.0.0"
 playServicesLocation = "21.3.0"
 places = "4.1.0"
+osmdroid = "6.1.20"
 
 # CameraX & ML Kit OCR (Smartwatch Scanner)
 camerax = "1.4.1"
@@ -113,6 +114,7 @@ maps-compose-utils = { group = "com.google.maps.android", name = "maps-compose-u
 play-services-maps = { group = "com.google.android.gms", name = "play-services-maps", version.ref = "playServicesMaps" }
 play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "playServicesLocation" }
 google-places = { group = "com.google.android.libraries.places", name = "places", version.ref = "places" }
+osmdroid-android = { group = "org.osmdroid", name = "osmdroid-android", version.ref = "osmdroid" }
 
 # CameraX & ML Kit OCR
 androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }

@@ -37,6 +37,35 @@ fun formatCountdownSeconds(totalSeconds: Int): String {
 }
 
 /**
+ * Memformat durasi latihan menjadi format `HH:MM:SS`, misalnya `00:42:18`.
+ */
+fun formatElapsedTime(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val hours = safe / 3600L
+    val minutes = (safe % 3600L) / 60L
+    val seconds = safe % 60L
+    return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+}
+
+/**
+ * Memformat jarak dari meter menjadi kilometer dengan 2 angka desimal, misalnya `3.45`.
+ */
+fun formatDistanceKm(distanceMeters: Double): String {
+    val km = (distanceMeters.coerceAtLeast(0.0)) / 1000.0
+    return String.format(Locale.US, "%.2f", km)
+}
+
+/**
+ * Memformat pace dalam detik/km menjadi format `M:SS`, atau `--:--` bila belum tersedia.
+ */
+fun formatPace(paceSecPerKm: Int): String {
+    if (paceSecPerKm <= 0) return "--:--"
+    val minutes = paceSecPerKm / 60
+    val seconds = paceSecPerKm % 60
+    return String.format(Locale.US, "%d:%02d", minutes, seconds)
+}
+
+/**
  * Mengembalikan ikon olahraga yang adaptif berdasarkan nama atau kategori olahraga.
  */
 fun sportIconFor(sportName: String, category: String = ""): ImageVector {

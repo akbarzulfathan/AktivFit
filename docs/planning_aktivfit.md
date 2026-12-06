@@ -12,7 +12,7 @@ Dokumen ini berisi rencana teknis, arsitektur, timeline pengembangan, serta **pr
 *   **Asynchronous**: Kotlin Coroutines & StateFlow / SharedFlow.
 *   **Database Lokal**: Room Database (untuk menyimpan riwayat aktivitas *offline* & *caching*).
 *   **Backend & Auth**: Firebase Authentication (Email/Password & Google Sign-In), Cloud Firestore (Data User, Admin, Coaching, Toko), Firebase Storage (Foto Profil & Thumbnail).
-*   **Maps & Lokasi**: Google Maps SDK for Android, Places API (pencarian lapangan terdekat), Directions API (pembuatan rute lari/jalan), Fused Location Provider.
+*   **Maps & Lokasi**: OpenStreetMap (`osmdroid`) tanpa Google Maps API Key, Overpass API (pencarian lapangan terdekat), OSRM API (pembuatan rute lari/jalan), Intent Google Maps (navigasi eksternal), dan `FusedLocationProviderClient` (`play-services-location`) untuk pelacakan GPS.
 *   **AI / OCR Scanner**: Google ML Kit Text Recognition v2 (membaca statistik dari foto layar *smartwatch*).
 *   **Networking & Image**: Retrofit2 + OkHttp3, Coil (untuk memuat gambar/foto profil).
 *   **Background Tracking**: Android Foreground Service (`LocationService`) agar pelacakan GPS tetap berjalan saat layar mati.
@@ -38,7 +38,7 @@ com.aktivfit.app
 │   ├── auth/           # Login, Register, Role Selection (User/Admin)
 │   ├── dashboard/      # Beranda (Progress Ring, Tidur, Yoga, Recovery, Heart Rate)
 │   ├── workout/        # Pilihan Olahraga, Live Tracking (GPS), Pemanasan & Coaching
-│   ├── explore/        # Google Maps Lapangan Terdekat, Buat Rute Lari, OCR Scanner
+│   ├── explore/        # Peta OpenStreetMap (osmdroid) Lapangan Terdekat (Overpass), Buat Rute Lari (OSRM), OCR Scanner
 │   ├── shop/           # Bilah Rekomendasi Toko Online & Produk Olahraga
 │   ├── profile/        # Edit Profil, Upload Foto, Pengaturan Mode Terang/Gelap
 │   └── admin/          # Panel Admin (Kelola Olahraga, Video Pemanasan, Coaching, Toko)
@@ -62,10 +62,10 @@ com.aktivfit.app
 
 ### Fase 3: Fitur Cerdas (OCR, Maps, Toko) & Panel Admin (Minggu 9–13)
 *   **Minggu 9–10**: Implementasi **OCR Smartwatch Scanner** menggunakan ML Kit Text Recognition + Regex parser untuk mengekstrak angka (Steps, Kcal, BPM, Durasi) dari foto *smartwatch*.
-*   **Minggu 11–12**: Integrasi **Google Maps**:
+*   **Minggu 11–12**: Integrasi **OpenStreetMap (`osmdroid`)** tanpa Google Maps API Key:
     *   Filter kategori lapangan (Badminton, Futsal, Mini Soccer, Padel, Gym, Track Lari).
-    *   Pemanggilan Places API untuk menampilkan lokasi terdekat.
-    *   Pembuatan rute lari/jalan di sekitar lokasi user menggunakan Directions API.
+    *   Pemanggilan **Overpass API** untuk menampilkan lapangan olahraga terdekat + **Intent Google Maps** untuk navigasi.
+    *   Pembuatan rute lari/jalan di sekitar lokasi user menggunakan **OSRM API** dan visualisasi rute pada `osmdroid`.
 *   **Minggu 13**: Implementasi **Bilah Rekomendasi Toko Online** (link afiliasi/e-commerce) & **Panel Admin** (CRUD konten pemanasan, coaching, dan produk toko).
 
 ### Fase 4: Testing, Optimasi & Rilis (Minggu 14–16)
@@ -77,11 +77,9 @@ com.aktivfit.app
 
 ## 4. Checklist Persiapan Sebelum Eksekusi
 1.  Buat proyek di **Firebase Console**, aktifkan *Authentication*, *Firestore*, dan *Storage*, lalu unduh `google-services.json`.
-2.  Buat proyek di **Google Cloud Console**, aktifkan:
-    *   Maps SDK for Android
-    *   Places API
-    *   Directions API
-3.  Simpan `MAPS_API_KEY` di file `local.properties` agar aman dan tidak terunggah ke Git.
+2.  Konfigurasi Peta (Sesi 5 & Sesi 6):
+    *   Aplikasi menggunakan **OpenStreetMap (`osmdroid`) + Overpass API + OSRM API + Intent Google Maps** (tidak memerlukan billing / Google Maps API Key).
+    *   Tetap gunakan `FusedLocationProviderClient` (`play-services-location`) untuk GPS dan pastikan `Configuration.getInstance().userAgentValue = packageName` disetel di `AktivFitApp`.
 
 ---
 
