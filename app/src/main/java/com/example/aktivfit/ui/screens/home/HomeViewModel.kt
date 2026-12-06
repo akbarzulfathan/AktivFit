@@ -2,6 +2,7 @@ package com.example.aktivfit.ui.screens.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.aktivfit.domain.repository.CatalogRepository
 import com.example.aktivfit.domain.repository.DashboardRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -15,11 +16,12 @@ import javax.inject.Inject
 
 /**
  * ViewModel untuk layar Beranda (Dashboard) yang mengobservasi [DashboardRepository]
- * dan mengekspos [HomeUiState] secara reaktif.
+ * serta rekomendasi produk dari [CatalogRepository] dan mengekspos [HomeUiState] secara reaktif.
  */
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    private val dashboardRepository: DashboardRepository
+    private val dashboardRepository: DashboardRepository,
+    private val catalogRepository: CatalogRepository
 ) : ViewModel() {
 
     private val searchQueryFlow = MutableStateFlow("")
@@ -38,11 +40,13 @@ class HomeViewModel @Inject constructor(
             _uiState.value = HomeUiState.Loading
             combine(
                 dashboardRepository.observeDashboardSummary(),
+                catalogRepository.observeShopProducts().catch { emit(emptyList()) },
                 searchQueryFlow
-            ) { summary, query ->
+            ) { summary, products, query ->
                 HomeUiState.Success(
                     summary = summary,
-                    searchQuery = query
+                    searchQuery = query,
+                    recommendedProducts = products.take(MAX_RECOMMENDED_PRODUCTS)
                 ) as HomeUiState
             }
                 .catch { throwable ->
@@ -57,6 +61,10 @@ class HomeViewModel @Inject constructor(
                     _uiState.value = state
                 }
         }
+    }
+
+    private companion object {
+        const val MAX_RECOMMENDED_PRODUCTS = 6
     }
 
     fun onSearchQueryChange(query: String) {

@@ -25,26 +25,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.net.Uri
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.example.aktivfit.AuthSessionState
 import com.example.aktivfit.domain.model.ThemeMode
 import com.example.aktivfit.domain.model.UserProfile
+import com.example.aktivfit.ui.screens.activity.SportCatalogScreen
 import com.example.aktivfit.ui.screens.admin.AdminDashboardScreen
 import com.example.aktivfit.ui.screens.auth.LoginScreen
 import com.example.aktivfit.ui.screens.auth.RegisterScreen
+import com.example.aktivfit.ui.screens.coaching.WarmUpAndCoachingScreen
+import com.example.aktivfit.ui.screens.coaching.WarmUpAndCoachingViewModel
 import com.example.aktivfit.ui.screens.home.HomeScreen
 import com.example.aktivfit.ui.screens.placeholder.FeaturePlaceholderScreen
 import com.example.aktivfit.ui.screens.profile.ProfileScreen
+import com.example.aktivfit.ui.screens.shop.ShopScreen
 import com.example.aktivfit.ui.theme.AktivFitTheme
 
 private const val ROUTE_AUTH_LOGIN = "auth_login"
 private const val ROUTE_AUTH_REGISTER = "auth_register"
 private const val ROUTE_ADMIN_DASHBOARD = "admin_dashboard"
+private const val ROUTE_WARMUP_COACHING_BASE = "warmup_coaching"
+private const val ROUTE_WARMUP_COACHING =
+    "$ROUTE_WARMUP_COACHING_BASE?sport={${WarmUpAndCoachingViewModel.ARG_SPORT_CATEGORY}}"
 
 /**
  * Kerangka navigasi tingkat aplikasi AktivFit berbasis status sesi autentikasi dan peran pengguna.
@@ -203,6 +213,18 @@ private fun MainAppNavHost(
         }
     }
 
+    val openWarmUpAndCoaching: (String?) -> Unit = { sportCategory ->
+        val trimmed = sportCategory?.trim().orEmpty()
+        val route = if (trimmed.isNotEmpty()) {
+            "$ROUTE_WARMUP_COACHING_BASE?sport=${Uri.encode(trimmed)}"
+        } else {
+            ROUTE_WARMUP_COACHING_BASE
+        }
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -225,6 +247,7 @@ private fun MainAppNavHost(
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = onToggleTheme,
                     onProfileClick = { navigateToTab(AktivFitDestination.PROFILE) },
+                    onOpenShopTab = { navigateToTab(AktivFitDestination.SHOP) },
                     userProfile = userProfile,
                     onOpenAdminDashboard = if (userProfile.isAdmin) openAdminDashboard else null,
                     contentPadding = innerPadding
@@ -232,11 +255,8 @@ private fun MainAppNavHost(
             }
 
             composable(route = AktivFitDestination.ACTIVITY.route) {
-                FeaturePlaceholderScreen(
-                    title = "Aktivitas & Olahraga",
-                    description = "Pilihan multi-olahraga, pemanasan interaktif, coaching, dan live tracking GPS akan hadir di sini.",
-                    sessionBadge = "Siap diisi di Sesi 4 & 5",
-                    icon = AktivFitDestination.ACTIVITY.selectedIcon,
+                SportCatalogScreen(
+                    onOpenWarmUpAndCoaching = openWarmUpAndCoaching,
                     contentPadding = innerPadding
                 )
             }
@@ -252,11 +272,7 @@ private fun MainAppNavHost(
             }
 
             composable(route = AktivFitDestination.SHOP.route) {
-                FeaturePlaceholderScreen(
-                    title = "Toko Peralatan Olahraga",
-                    description = "Katalog kurasi perlengkapan olahraga pilihan dan rekomendasi toko online akan hadir di sini.",
-                    sessionBadge = "Siap diisi di Sesi 4",
-                    icon = AktivFitDestination.SHOP.selectedIcon,
+                ShopScreen(
                     contentPadding = innerPadding
                 )
             }
@@ -267,6 +283,21 @@ private fun MainAppNavHost(
                     onSelectThemeMode = onSelectThemeMode,
                     onOpenAdminDashboard = openAdminDashboard,
                     contentPadding = innerPadding
+                )
+            }
+
+            composable(
+                route = ROUTE_WARMUP_COACHING,
+                arguments = listOf(
+                    navArgument(WarmUpAndCoachingViewModel.ARG_SPORT_CATEGORY) {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    }
+                )
+            ) {
+                WarmUpAndCoachingScreen(
+                    onNavigateBack = { navController.popBackStack() }
                 )
             }
 

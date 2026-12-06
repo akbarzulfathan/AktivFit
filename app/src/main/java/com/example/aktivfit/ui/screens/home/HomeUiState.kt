@@ -2,6 +2,7 @@ package com.example.aktivfit.ui.screens.home
 
 import androidx.compose.runtime.Immutable
 import com.example.aktivfit.domain.model.DashboardSummary
+import com.example.aktivfit.domain.model.ShopProduct
 
 /**
  * Representasi state antarmuka layar Beranda (Dashboard) AktivFit.
@@ -13,7 +14,8 @@ sealed interface HomeUiState {
     @Immutable
     data class Success(
         val summary: DashboardSummary,
-        val searchQuery: String = ""
+        val searchQuery: String = "",
+        val recommendedProducts: List<ShopProduct> = emptyList()
     ) : HomeUiState
 
     @Immutable

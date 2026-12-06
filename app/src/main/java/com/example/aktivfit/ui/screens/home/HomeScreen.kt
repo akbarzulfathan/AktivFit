@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -31,6 +33,8 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelfImprovement
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -47,7 +52,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,8 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import com.example.aktivfit.data.local.DefaultCatalogData
 import com.example.aktivfit.data.repository.MockDashboardRepository
 import com.example.aktivfit.domain.model.DashboardSummary
+import com.example.aktivfit.domain.model.ShopProduct
 import com.example.aktivfit.domain.model.UserProfile
 import com.example.aktivfit.ui.components.DailyTargetProgressRing
 import com.example.aktivfit.ui.components.GlassCard
@@ -65,13 +75,17 @@ import com.example.aktivfit.ui.components.HeartRateCurveChart
 import com.example.aktivfit.ui.components.HeartRatePoint
 import com.example.aktivfit.ui.components.MetricAccentTone
 import com.example.aktivfit.ui.components.MetricStatCard
+import com.example.aktivfit.ui.theme.AktivFitNumericStyles
 import com.example.aktivfit.ui.theme.AktivFitTheme
+import com.example.aktivfit.ui.utils.CustomTabHelper
+import com.example.aktivfit.ui.utils.formatRupiah
 
 @Composable
 fun HomeScreen(
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onProfileClick: () -> Unit,
+    onOpenShopTab: () -> Unit = {},
     userProfile: UserProfile? = null,
     onOpenAdminDashboard: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -79,6 +93,8 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val toolbarColor = MaterialTheme.colorScheme.surface.toArgb()
 
     HomeScreenContent(
         uiState = uiState,
@@ -86,6 +102,15 @@ fun HomeScreen(
         onSearchQueryChange = viewModel::onSearchQueryChange,
         onToggleTheme = onToggleTheme,
         onProfileClick = onProfileClick,
+        onOpenShopTab = onOpenShopTab,
+        onProductClick = { product ->
+            CustomTabHelper.openUrl(
+                context = context,
+                url = product.affiliateUrl,
+                toolbarColor = toolbarColor,
+                isDarkTheme = isDarkTheme
+            )
+        },
         onRetry = viewModel::onRetry,
         userProfile = userProfile,
         onOpenAdminDashboard = onOpenAdminDashboard,
@@ -102,6 +127,8 @@ fun HomeScreenContent(
     onToggleTheme: () -> Unit,
     onProfileClick: () -> Unit,
     onRetry: () -> Unit,
+    onOpenShopTab: () -> Unit = {},
+    onProductClick: (ShopProduct) -> Unit = {},
     userProfile: UserProfile? = null,
     onOpenAdminDashboard: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -313,7 +340,26 @@ fun HomeScreenContent(
                     }
                 }
 
-                if (!showStepsCard && !hasAnyWellnessMetric) {
+                val showShopRecommendations = uiState.recommendedProducts.isNotEmpty() && (
+                    query.isBlank() ||
+                        "toko rekomendasi belanja perlengkapan".contains(query, ignoreCase = true) ||
+                        uiState.recommendedProducts.any {
+                            it.name.contains(query, ignoreCase = true) ||
+                                it.category.contains(query, ignoreCase = true)
+                        }
+                    )
+
+                if (showShopRecommendations) {
+                    item(key = "home_shop_recommendations") {
+                        HomeShopRecommendationStrip(
+                            products = uiState.recommendedProducts,
+                            onSeeAllClick = onOpenShopTab,
+                            onProductClick = onProductClick
+                        )
+                    }
+                }
+
+                if (!showStepsCard && !hasAnyWellnessMetric && !showShopRecommendations) {
                     item(key = "home_search_empty") {
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -624,6 +670,172 @@ private fun DailyTargetSection(
     }
 }
 
+@Composable
+private fun HomeShopRecommendationStrip(
+    products: List<ShopProduct>,
+    onSeeAllClick: () -> Unit,
+    onProductClick: (ShopProduct) -> Unit
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Rekomendasi Toko",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = extendedColors.textPrimary
+                )
+                Text(
+                    text = "Perlengkapan olahraga pilihan untukmu",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = extendedColors.textSecondary
+                )
+            }
+
+            TextButton(
+                onClick = onSeeAllClick,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Lihat Semua",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = extendedColors.accentTeal
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                    contentDescription = "Lihat semua produk toko",
+                    tint = extendedColors.accentTeal,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(
+                items = products,
+                key = { it.id }
+            ) { product ->
+                HomeRecommendedProductCard(
+                    product = product,
+                    onClick = { onProductClick(product) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeRecommendedProductCard(
+    product: ShopProduct,
+    onClick: () -> Unit
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    GlassCard(
+        modifier = Modifier.width(164.dp),
+        contentPadding = PaddingValues(10.dp),
+        onClick = onClick
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(96.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            if (product.imageUrl.isNotBlank()) {
+                SubcomposeAsyncImage(
+                    model = product.imageUrl,
+                    contentDescription = product.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = {
+                        HomeProductImageFallback()
+                    },
+                    error = {
+                        HomeProductImageFallback()
+                    }
+                )
+            } else {
+                HomeProductImageFallback()
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+            text = product.name,
+            style = MaterialTheme.typography.labelLarge,
+            color = extendedColors.textPrimary,
+            maxLines = 2,
+            minLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(3.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Storefront,
+                contentDescription = null,
+                tint = extendedColors.textSecondary,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = product.storeName.ifBlank { "Toko Mitra" },
+                style = MaterialTheme.typography.labelSmall,
+                color = extendedColors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = formatRupiah(product.price),
+            style = AktivFitNumericStyles.metricSmall,
+            color = extendedColors.accentTeal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun HomeProductImageFallback() {
+    val extendedColors = AktivFitTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(extendedColors.accentTealContainer.copy(alpha = 0.45f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.ShoppingBag,
+            contentDescription = null,
+            tint = extendedColors.accentTeal,
+            modifier = Modifier.size(26.dp)
+        )
+    }
+}
+
 @Preview(
     name = "HomeScreen - Light",
     showBackground = true,
@@ -635,7 +847,8 @@ private fun HomeScreenLightPreview() {
         Surface(color = MaterialTheme.colorScheme.background) {
             HomeScreenContent(
                 uiState = HomeUiState.Success(
-                    summary = MockDashboardRepository.defaultDashboardSummary()
+                    summary = MockDashboardRepository.defaultDashboardSummary(),
+                    recommendedProducts = DefaultCatalogData.shopProducts.take(4)
                 ),
                 isDarkTheme = false,
                 onSearchQueryChange = {},
@@ -659,7 +872,8 @@ private fun HomeScreenDarkPreview() {
         Surface(color = MaterialTheme.colorScheme.background) {
             HomeScreenContent(
                 uiState = HomeUiState.Success(
-                    summary = MockDashboardRepository.defaultDashboardSummary()
+                    summary = MockDashboardRepository.defaultDashboardSummary(),
+                    recommendedProducts = DefaultCatalogData.shopProducts.take(4)
                 ),
                 isDarkTheme = true,
                 onSearchQueryChange = {},
