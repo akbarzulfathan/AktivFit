@@ -16,8 +16,10 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -159,16 +162,28 @@ class FirebaseAuthRepository @Inject constructor(
     override suspend fun loginWithGoogle(idToken: String): Result<UserProfile> =
         withContext(Dispatchers.IO) {
             try {
-                val credential = GoogleAuthProvider.getCredential(idToken, null)
-                val authResult = firebaseAuth.signInWithCredential(credential).await()
-                val user = authResult.user
-                    ?: return@withContext Result.failure(
-                        IllegalStateException("Gagal masuk dengan akun Google.")
+                withTimeout(GOOGLE_LOGIN_TIMEOUT_MS) {
+                    val credential = GoogleAuthProvider.getCredential(idToken, null)
+                    val authResult = firebaseAuth.signInWithCredential(credential).await()
+                    val user = authResult.user
+                        ?: return@withTimeout Result.failure(
+                            IllegalStateException(
+                                "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                            )
+                        )
+                    val profile = fetchOrCreateProfile(firebaseUser = user, overrideName = null)
+                    Result.success(profile)
+                }
+            } catch (_: TimeoutCancellationException) {
+                Result.failure(
+                    Exception(
+                        "Koneksi ke server Google/Firebase terlalu lama. Periksa jaringan dan coba lagi."
                     )
-                val profile = fetchOrCreateProfile(firebaseUser = user, overrideName = null)
-                Result.success(profile)
+                )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                Result.failure(Exception(mapAuthError(e)))
+                Result.failure(Exception(mapGoogleAuthError(e)))
             }
         }
 
@@ -251,13 +266,15 @@ class FirebaseAuthRepository @Inject constructor(
     ): UserProfile {
         val fallback = firebaseUser.toFallbackUserProfile(overrideName = overrideName)
         return runCatching {
-            val docRef = firestore.collection(USERS_COLLECTION).document(firebaseUser.uid)
-            val snapshot = docRef.get().await()
-            if (snapshot.exists()) {
-                snapshot.toUserProfile(fallback)
-            } else {
-                docRef.set(fallback.toFirestoreMap(), SetOptions.merge()).await()
-                fallback
+            withTimeout(PROFILE_SYNC_TIMEOUT_MS) {
+                val docRef = firestore.collection(USERS_COLLECTION).document(firebaseUser.uid)
+                val snapshot = docRef.get().await()
+                if (snapshot.exists()) {
+                    snapshot.toUserProfile(fallback)
+                } else {
+                    docRef.set(fallback.toFirestoreMap(), SetOptions.merge()).await()
+                    fallback
+                }
             }
         }.getOrElse {
             fallback
@@ -337,6 +354,24 @@ class FirebaseAuthRepository @Inject constructor(
             ?: "Terjadi kesalahan. Silakan coba lagi."
     }
 
+    private fun mapGoogleAuthError(throwable: Throwable): String {
+        if (throwable is FirebaseNetworkException) {
+            return "Koneksi internet bermasalah. Pastikan perangkat terhubung ke jaringan."
+        }
+        if (throwable is FirebaseAuthException) {
+            return when (throwable.errorCode) {
+                "ERROR_USER_DISABLED" -> "Akun ini telah dinonaktifkan. Hubungi administrator."
+                "ERROR_TOO_MANY_REQUESTS" -> "Terlalu banyak percobaan. Silakan tunggu beberapa saat lagi."
+                "ERROR_OPERATION_NOT_ALLOWED",
+                "ERROR_INVALID_CREDENTIAL",
+                "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+                    "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                else -> "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+            }
+        }
+        return "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+    }
+
     private companion object {
         const val USERS_COLLECTION = "users"
         const val FIELD_UID = "uid"
@@ -354,5 +389,8 @@ class FirebaseAuthRepository @Inject constructor(
         const val DEFAULT_WEIGHT_KG = 65.0
         const val DEFAULT_AGE = 25
         const val DEFAULT_DAILY_STEP_TARGET = 10_000
+
+        const val GOOGLE_LOGIN_TIMEOUT_MS = 15_000L
+        const val PROFILE_SYNC_TIMEOUT_MS = 6_000L
     }
 }

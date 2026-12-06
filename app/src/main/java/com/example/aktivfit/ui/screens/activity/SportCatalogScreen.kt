@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -81,6 +82,7 @@ private const val TRACKING_COMING_SOON_MESSAGE =
 fun SportCatalogScreen(
     onOpenWarmUpAndCoaching: (sportCategory: String?) -> Unit,
     onStartWorkout: ((SportItem) -> Unit)? = null,
+    onOpenOcrScan: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
     viewModel: SportCatalogViewModel = hiltViewModel()
@@ -98,6 +100,7 @@ fun SportCatalogScreen(
         onDismissDetail = viewModel::onDismissDetail,
         onRetry = viewModel::observeSports,
         onOpenWarmUpBanner = { onOpenWarmUpAndCoaching(null) },
+        onOpenOcrBanner = onOpenOcrScan,
         onOpenSportWarmUp = { sport ->
             viewModel.onDismissDetail()
             onOpenWarmUpAndCoaching(sport.name)
@@ -133,6 +136,7 @@ fun SportCatalogScreenContent(
     onOpenWarmUpBanner: () -> Unit,
     onOpenSportWarmUp: (SportItem) -> Unit,
     onStartWorkout: (SportItem) -> Unit,
+    onOpenOcrBanner: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier
 ) {
@@ -235,6 +239,13 @@ fun SportCatalogScreenContent(
                         span = { GridItemSpan(maxLineSpan) }
                     ) {
                         WarmUpCoachingBanner(onClick = onOpenWarmUpBanner)
+                    }
+
+                    item(
+                        key = "sport_ocr_banner",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        SmartOcrQuickBanner(onClick = onOpenOcrBanner)
                     }
 
                     item(
@@ -417,6 +428,71 @@ private fun WarmUpCoachingBanner(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
                 contentDescription = "Buka Pemanasan dan Program Coaching",
+                tint = extendedColors.accentTeal,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmartOcrQuickBanner(
+    onClick: () -> Unit
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(extendedColors.accentTealContainer)
+                    .border(
+                        width = 1.dp,
+                        color = extendedColors.accentTeal.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(14.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DocumentScanner,
+                    contentDescription = null,
+                    tint = extendedColors.accentTeal,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Scan Layar Smartwatch / Alat",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = extendedColors.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Foto layar smartwatch atau treadmill untuk catat latihan otomatis",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = extendedColors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                contentDescription = "Buka Smart OCR Scan",
                 tint = extendedColors.accentTeal,
                 modifier = Modifier.size(16.dp)
             )

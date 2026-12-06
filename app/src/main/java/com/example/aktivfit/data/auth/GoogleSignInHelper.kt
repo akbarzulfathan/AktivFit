@@ -1,6 +1,8 @@
 package com.example.aktivfit.data.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Resources
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -11,6 +13,17 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import kotlinx.coroutines.CancellationException
+
+/**
+ * Meng-unwrap [Context] (termasuk `ContextThemeWrapper` / Hilt `ViewComponentManager.FragmentContextWrapper`)
+ * secara aman hingga menemukan instance [Activity] yang dibutuhkan oleh `CredentialManager`.
+ */
+tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext?.findActivity()
+    else -> null
+}
 
 /**
  * Hasil permintaan autentikasi Google Sign-In melalui Android Credential Manager.
@@ -26,10 +39,15 @@ sealed interface GoogleSignInResult {
  */
 object GoogleSignInHelper {
 
-    suspend fun requestGoogleIdToken(activityContext: Context): GoogleSignInResult {
-        val webClientId = resolveWebClientId(activityContext)
+    suspend fun requestGoogleIdToken(context: Context): GoogleSignInResult {
+        val activity = context.findActivity()
             ?: return GoogleSignInResult.Error(
-                "Konfigurasi Google Sign-In belum tersedia (default_web_client_id tidak ditemukan)."
+                "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+            )
+
+        val webClientId = resolveWebClientId(activity)
+            ?: return GoogleSignInResult.Error(
+                "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
             )
 
         val googleIdOption = GetGoogleIdOption.Builder()
@@ -42,12 +60,13 @@ object GoogleSignInHelper {
             .addCredentialOption(googleIdOption)
             .build()
 
-        val credentialManager = CredentialManager.create(activityContext)
+        val credentialManager = CredentialManager.create(activity)
 
         return try {
+            // Tidak memotong waktu interaksi pengguna saat memilih akun pada dialog CredentialManager
             val response = credentialManager.getCredential(
                 request = request,
-                context = activityContext
+                context = activity
             )
             val credential = response.credential
             if (credential is CustomCredential &&
@@ -56,25 +75,32 @@ object GoogleSignInHelper {
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
                 GoogleSignInResult.Success(idToken = googleIdTokenCredential.idToken)
             } else {
-                GoogleSignInResult.Error("Jenis kredensial Google tidak dikenali.")
+                GoogleSignInResult.Error(
+                    "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                )
             }
         } catch (_: GetCredentialCancellationException) {
             GoogleSignInResult.Cancelled
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: NoCredentialException) {
-            GoogleSignInResult.Error(
-                "Tidak ada akun Google yang tersedia di perangkat ini. Silakan tambahkan akun Google terlebih dahulu."
-            )
+            GoogleSignInResult.Error("Belum ada akun Google aktif di perangkat ini")
         } catch (_: GoogleIdTokenParsingException) {
-            GoogleSignInResult.Error("Gagal memproses token akun Google. Silakan coba lagi.")
-        } catch (e: GetCredentialException) {
             GoogleSignInResult.Error(
-                e.errorMessage?.toString()?.ifBlank { null }
-                    ?: "Gagal masuk dengan Google. Periksa koneksi dan konfigurasi akun Anda."
+                "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
             )
-        } catch (e: Exception) {
+        } catch (e: GetCredentialException) {
+            val rawMessage = e.errorMessage?.toString().orEmpty()
+            if (rawMessage.contains("cancel", ignoreCase = true)) {
+                GoogleSignInResult.Cancelled
+            } else {
+                GoogleSignInResult.Error(
+                    "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                )
+            }
+        } catch (_: Exception) {
             GoogleSignInResult.Error(
-                e.localizedMessage?.ifBlank { null }
-                    ?: "Terjadi kesalahan saat masuk dengan Google."
+                "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
             )
         }
     }

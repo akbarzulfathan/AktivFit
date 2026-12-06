@@ -163,13 +163,12 @@ class OsmVenueRepository(
         val latStr = String.format(Locale.US, "%.6f", latitude)
         val lonStr = String.format(Locale.US, "%.6f", longitude)
         return """
-            [out:json][timeout:20];
+            [out:json][timeout:18];
             (
-              nwr(around:$radiusMeters,$latStr,$lonStr)["leisure"~"^(pitch|sports_centre|stadium|fitness_centre|track|swimming_pool)$"];
-              nwr(around:$radiusMeters,$latStr,$lonStr)["sport"~"futsal|soccer|badminton|tennis|padel|fitness|running|basketball|volleyball",i];
-              nwr(around:$radiusMeters,$latStr,$lonStr)["name"~"futsal|mini soccer|minisoccer|badminton|bulutangkis|gor |gym|fitness|stadion|lapangan|padel|tenis|sport center",i];
+              nw(around:$radiusMeters,$latStr,$lonStr)["leisure"~"^(pitch|sports_centre|stadium|fitness_centre|track|swimming_pool)$"];
+              nw(around:$radiusMeters,$latStr,$lonStr)["sport"~"futsal|soccer|badminton|tennis|padel|fitness|running|basketball|volleyball",i];
             );
-            out center 60;
+            out center 50;
         """.trimIndent()
     }
 
@@ -523,11 +522,12 @@ class OsmVenueRepository(
 
     companion object {
         private const val MIN_SEARCH_RADIUS_METERS = 3000
-        private const val MAX_SEARCH_RADIUS_METERS = 10_000
+        private const val MAX_SEARCH_RADIUS_METERS = 5_000
 
         private val OVERPASS_ENDPOINTS = listOf(
             "https://overpass-api.de/api/interpreter",
-            "https://overpass.kumi.systems/api/interpreter"
+            "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"
         )
 
         const val EMPTY_AREA_FRIENDLY_MESSAGE =

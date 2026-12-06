@@ -6,11 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.aktivfit.data.auth.GoogleSignInResult
 import com.example.aktivfit.domain.repository.AuthRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
 
 /**
@@ -84,20 +87,27 @@ class AuthViewModel @Inject constructor(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = authRepository.loginWithEmail(
-                email = current.email.trim(),
-                password = current.password
-            )
-            result.onSuccess {
-                _uiState.update { it.copy(isLoading = false, errorMessage = null) }
-            }.onFailure { throwable ->
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = throwable.message
+            try {
+                val result = authRepository.loginWithEmail(
+                    email = current.email.trim(),
+                    password = current.password
+                )
+                result.onSuccess {
+                    _uiState.update { it.copy(errorMessage = null) }
+                }.onFailure { throwable ->
+                    showError(
+                        throwable.message
                             ?: "Gagal masuk. Periksa kembali email dan kata sandi Anda."
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                showError(
+                    e.message ?: "Gagal masuk. Periksa kembali email dan kata sandi Anda."
+                )
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
             }
         }
     }
@@ -125,21 +135,28 @@ class AuthViewModel @Inject constructor(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = authRepository.registerWithEmail(
-                name = current.name.trim(),
-                email = current.email.trim(),
-                password = current.password
-            )
-            result.onSuccess {
-                _uiState.update { it.copy(isLoading = false, errorMessage = null) }
-            }.onFailure { throwable ->
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = throwable.message
+            try {
+                val result = authRepository.registerWithEmail(
+                    name = current.name.trim(),
+                    email = current.email.trim(),
+                    password = current.password
+                )
+                result.onSuccess {
+                    _uiState.update { it.copy(errorMessage = null) }
+                }.onFailure { throwable ->
+                    showError(
+                        throwable.message
                             ?: "Gagal mendaftarkan akun. Silakan coba lagi."
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                showError(
+                    e.message ?: "Gagal mendaftarkan akun. Silakan coba lagi."
+                )
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
             }
         }
     }
@@ -148,17 +165,34 @@ class AuthViewModel @Inject constructor(
         _uiState.update { it.copy(isGoogleLoading = true, errorMessage = null) }
     }
 
+    fun onGoogleSignInAborted(message: String? = null) {
+        _uiState.update { state ->
+            state.copy(
+                isGoogleLoading = false,
+                errorMessage = message ?: state.errorMessage,
+                errorNonce = if (message != null) state.errorNonce + 1 else state.errorNonce
+            )
+        }
+    }
+
     fun onGoogleSignInResult(result: GoogleSignInResult) {
         when (result) {
             GoogleSignInResult.Cancelled -> {
-                _uiState.update { it.copy(isGoogleLoading = false) }
+                _uiState.update {
+                    it.copy(
+                        isGoogleLoading = false,
+                        errorMessage = "Login dibatalkan",
+                        errorNonce = it.errorNonce + 1
+                    )
+                }
             }
 
             is GoogleSignInResult.Error -> {
                 _uiState.update {
                     it.copy(
                         isGoogleLoading = false,
-                        errorMessage = result.message
+                        errorMessage = result.message,
+                        errorNonce = it.errorNonce + 1
                     )
                 }
             }
@@ -166,20 +200,43 @@ class AuthViewModel @Inject constructor(
             is GoogleSignInResult.Success -> {
                 viewModelScope.launch {
                     _uiState.update { it.copy(isGoogleLoading = true, errorMessage = null) }
-                    val authResult = authRepository.loginWithGoogle(result.idToken)
-                    authResult.onSuccess {
-                        _uiState.update { it.copy(isGoogleLoading = false, errorMessage = null) }
-                    }.onFailure { throwable ->
-                        _uiState.update {
-                            it.copy(
-                                isGoogleLoading = false,
-                                errorMessage = throwable.message
-                                    ?: "Gagal masuk dengan akun Google."
+                    try {
+                        val authResult = withTimeout(GOOGLE_AUTH_NETWORK_TIMEOUT_MS) {
+                            authRepository.loginWithGoogle(result.idToken)
+                        }
+                        authResult.onSuccess {
+                            _uiState.update { it.copy(errorMessage = null) }
+                        }.onFailure { throwable ->
+                            showError(
+                                throwable.message
+                                    ?: "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
                             )
                         }
+                    } catch (_: TimeoutCancellationException) {
+                        showError(
+                            "Koneksi ke server Google/Firebase terlalu lama. Periksa jaringan dan coba lagi."
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        showError(
+                            e.message
+                                ?: "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                        )
+                    } finally {
+                        _uiState.update { it.copy(isGoogleLoading = false) }
                     }
                 }
             }
+        }
+    }
+
+    private fun showError(message: String) {
+        _uiState.update {
+            it.copy(
+                errorMessage = message,
+                errorNonce = it.errorNonce + 1
+            )
         }
     }
 
@@ -223,5 +280,9 @@ class AuthViewModel @Inject constructor(
             confirmPassword != password -> "Konfirmasi kata sandi tidak cocok."
             else -> null
         }
+    }
+
+    private companion object {
+        const val GOOGLE_AUTH_NETWORK_TIMEOUT_MS = 15_000L
     }
 }

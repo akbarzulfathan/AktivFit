@@ -16,7 +16,8 @@ data class AuthUiState(
     val emailError: String? = null,
     val passwordError: String? = null,
     val confirmPasswordError: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val errorNonce: Long = 0L
 ) {
     val isBusy: Boolean
         get() = isLoading || isGoogleLoading

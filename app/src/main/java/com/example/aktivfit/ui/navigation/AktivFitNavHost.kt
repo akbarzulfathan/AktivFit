@@ -45,6 +45,7 @@ import com.example.aktivfit.ui.screens.coaching.WarmUpAndCoachingScreen
 import com.example.aktivfit.ui.screens.coaching.WarmUpAndCoachingViewModel
 import com.example.aktivfit.ui.screens.explore.ExploreVenuesScreen
 import com.example.aktivfit.ui.screens.home.HomeScreen
+import com.example.aktivfit.ui.screens.ocr.OcrScanScreen
 import com.example.aktivfit.ui.screens.profile.ProfileScreen
 import com.example.aktivfit.ui.screens.shop.ShopScreen
 import com.example.aktivfit.ui.screens.workout.ActiveWorkoutScreen
@@ -54,6 +55,7 @@ import com.example.aktivfit.ui.theme.AktivFitTheme
 private const val ROUTE_AUTH_LOGIN = "auth_login"
 private const val ROUTE_AUTH_REGISTER = "auth_register"
 private const val ROUTE_ADMIN_DASHBOARD = "admin_dashboard"
+private const val ROUTE_OCR_SCAN = "ocr_scan"
 private const val ROUTE_WARMUP_COACHING_BASE = "warmup_coaching"
 private const val ROUTE_WARMUP_COACHING =
     "$ROUTE_WARMUP_COACHING_BASE?sport={${WarmUpAndCoachingViewModel.ARG_SPORT_CATEGORY}}"
@@ -245,6 +247,14 @@ private fun MainAppNavHost(
         }
     }
 
+    val openOcrScan: () -> Unit = {
+        if (currentRoute != ROUTE_OCR_SCAN) {
+            navController.navigate(ROUTE_OCR_SCAN) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -268,6 +278,7 @@ private fun MainAppNavHost(
                     onToggleTheme = onToggleTheme,
                     onProfileClick = { navigateToTab(AktivFitDestination.PROFILE) },
                     onOpenShopTab = { navigateToTab(AktivFitDestination.SHOP) },
+                    onOpenOcrScan = openOcrScan,
                     userProfile = userProfile,
                     onOpenAdminDashboard = if (userProfile.isAdmin) openAdminDashboard else null,
                     contentPadding = innerPadding
@@ -278,6 +289,7 @@ private fun MainAppNavHost(
                 SportCatalogScreen(
                     onOpenWarmUpAndCoaching = openWarmUpAndCoaching,
                     onStartWorkout = openActiveWorkout,
+                    onOpenOcrScan = openOcrScan,
                     contentPadding = innerPadding
                 )
             }
@@ -336,6 +348,12 @@ private fun MainAppNavHost(
                 )
             ) {
                 ActiveWorkoutScreen(
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(route = ROUTE_OCR_SCAN) {
+                OcrScanScreen(
                     onNavigateBack = { navController.popBackStack() }
                 )
             }

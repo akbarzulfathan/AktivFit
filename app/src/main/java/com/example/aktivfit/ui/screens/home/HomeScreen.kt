@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Search
@@ -86,6 +87,7 @@ fun HomeScreen(
     onToggleTheme: () -> Unit,
     onProfileClick: () -> Unit,
     onOpenShopTab: () -> Unit = {},
+    onOpenOcrScan: () -> Unit = {},
     userProfile: UserProfile? = null,
     onOpenAdminDashboard: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -103,6 +105,7 @@ fun HomeScreen(
         onToggleTheme = onToggleTheme,
         onProfileClick = onProfileClick,
         onOpenShopTab = onOpenShopTab,
+        onOpenOcrScan = onOpenOcrScan,
         onProductClick = { product ->
             CustomTabHelper.openUrl(
                 context = context,
@@ -128,6 +131,7 @@ fun HomeScreenContent(
     onProfileClick: () -> Unit,
     onRetry: () -> Unit,
     onOpenShopTab: () -> Unit = {},
+    onOpenOcrScan: () -> Unit = {},
     onProductClick: (ShopProduct) -> Unit = {},
     userProfile: UserProfile? = null,
     onOpenAdminDashboard: (() -> Unit)? = null,
@@ -243,6 +247,14 @@ fun HomeScreenContent(
                 if (userProfile?.isAdmin == true && onOpenAdminDashboard != null) {
                     item(key = "home_admin_banner") {
                         HomeAdminBanner(onClick = onOpenAdminDashboard)
+                    }
+                }
+
+                val showOcrQuickCard = query.isBlank() ||
+                    "scan ocr smartwatch treadmill alat pindai".contains(query, ignoreCase = true)
+                if (showOcrQuickCard) {
+                    item(key = "home_ocr_quick_card") {
+                        HomeOcrQuickScanCard(onClick = onOpenOcrScan)
                     }
                 }
 
@@ -566,6 +578,68 @@ private fun HomeAdminBanner(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
                 contentDescription = "Buka Panel Admin",
+                tint = extendedColors.accentTeal,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeOcrQuickScanCard(
+    onClick: () -> Unit
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(extendedColors.accentTealContainer)
+                    .border(
+                        width = 1.dp,
+                        color = extendedColors.accentTeal.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(12.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DocumentScanner,
+                    contentDescription = null,
+                    tint = extendedColors.accentTeal,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Scan Layar Smartwatch / Alat",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = extendedColors.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Catat durasi, jarak, kalori & HR otomatis via OCR",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extendedColors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                contentDescription = "Buka Smart OCR Scan",
                 tint = extendedColors.accentTeal,
                 modifier = Modifier.size(15.dp)
             )

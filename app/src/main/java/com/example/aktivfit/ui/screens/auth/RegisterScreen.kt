@@ -63,8 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.aktivfit.data.auth.GoogleSignInHelper
+import com.example.aktivfit.data.auth.GoogleSignInResult
+import com.example.aktivfit.data.auth.findActivity
 import com.example.aktivfit.ui.components.GlassCard
 import com.example.aktivfit.ui.theme.AktivFitTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -78,9 +81,10 @@ fun RegisterScreen(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(uiState.errorMessage) {
+    LaunchedEffect(uiState.errorMessage, uiState.errorNonce) {
         val message = uiState.errorMessage
         if (!message.isNullOrBlank()) {
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -97,10 +101,39 @@ fun RegisterScreen(
         onRegisterClick = viewModel::onRegisterSubmit,
         onGoogleSignInClick = {
             if (!uiState.isBusy) {
+                val activity = context.findActivity()
+                if (activity == null) {
+                    viewModel.onGoogleSignInResult(
+                        GoogleSignInResult.Error(
+                            "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                        )
+                    )
+                    return@RegisterScreenContent
+                }
                 viewModel.onGoogleSignInStarted()
                 coroutineScope.launch {
-                    val result = GoogleSignInHelper.requestGoogleIdToken(context)
-                    viewModel.onGoogleSignInResult(result)
+                    var delivered = false
+                    try {
+                        val result = GoogleSignInHelper.requestGoogleIdToken(activity)
+                        delivered = true
+                        viewModel.onGoogleSignInResult(result)
+                    } catch (ce: CancellationException) {
+                        if (!delivered) {
+                            viewModel.onGoogleSignInAborted("Login dibatalkan")
+                        }
+                        throw ce
+                    } catch (_: Exception) {
+                        delivered = true
+                        viewModel.onGoogleSignInResult(
+                            GoogleSignInResult.Error(
+                                "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                            )
+                        )
+                    } finally {
+                        if (!delivered) {
+                            viewModel.onGoogleSignInAborted()
+                        }
+                    }
                 }
             }
         },
