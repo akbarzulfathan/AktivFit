@@ -1,13 +1,51 @@
 package com.example.aktivfit.di
 
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.preferencesDataStoreFile
+import com.example.aktivfit.data.local.DataStoreThemePreferencesRepository
+import com.example.aktivfit.data.local.ThemePreferencesRepository
+import com.example.aktivfit.data.repository.MockDashboardRepository
+import com.example.aktivfit.domain.repository.DashboardRepository
 import dagger.Module
+import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
+
+private const val AKTIVFIT_PREFERENCES_NAME = "aktivfit_preferences"
 
 /**
  * Modul Hilt utama tingkat aplikasi untuk AktivFit.
- * Penyedia dependensi (Database, Repository, Network, Firebase) akan didaftarkan pada fase berikutnya.
  */
 @Module
 @InstallIn(SingletonComponent::class)
-object AppModule
+object AppModule {
+
+    @Provides
+    @Singleton
+    fun providePreferencesDataStore(
+        @ApplicationContext context: Context
+    ): DataStore<Preferences> {
+        return PreferenceDataStoreFactory.create(
+            produceFile = { context.preferencesDataStoreFile(AKTIVFIT_PREFERENCES_NAME) }
+        )
+    }
+
+    @Provides
+    @Singleton
+    fun provideThemePreferencesRepository(
+        dataStore: DataStore<Preferences>
+    ): ThemePreferencesRepository {
+        return DataStoreThemePreferencesRepository(dataStore)
+    }
+
+    @Provides
+    @Singleton
+    fun provideDashboardRepository(): DashboardRepository {
+        return MockDashboardRepository()
+    }
+}
