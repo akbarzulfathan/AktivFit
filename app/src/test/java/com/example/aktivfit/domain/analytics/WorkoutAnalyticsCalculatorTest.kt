@@ -8,10 +8,12 @@ import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.TimeZone
 
 class WorkoutAnalyticsCalculatorTest {
 
     private val testZone: ZoneId = ZoneId.of("Asia/Jakarta")
+    private val testTimeZone: TimeZone = TimeZone.getTimeZone("Asia/Jakarta")
 
     // Minggu, 6 Desember 2026 pukul 18:00 WIB (agar urutan 7 hari: Sen..Min mudah diverifikasi)
     private val fixedToday: LocalDate = LocalDate.of(2026, 12, 6)
@@ -192,6 +194,241 @@ class WorkoutAnalyticsCalculatorTest {
         assertEquals(310, trend[6].totalCalories)
         assertEquals(1800L, trend[6].totalDurationSeconds)
         assertEquals(1, trend[6].sessionCount)
+    }
+
+    @Test
+    fun `calculateMonthlyTrend aggregates 6 months and 12 months accurately across year boundary`() {
+        // 15 Maret 2026: menguji mundur 6 bulan (Okt 2025..Mar 2026) dan 12 bulan (Apr 2025..Mar 2026)
+        val marchDate = LocalDate.of(2026, 3, 15)
+        val marchNowMillis = epochMillis(marchDate, hour = 10, minute = 0)
+
+        val workouts = listOf(
+            // April 2025 (masuk 12 bulan, di luar 6 bulan)
+            session(
+                id = "apr25",
+                sportName = "Lari",
+                durationSeconds = 1800L,
+                caloriesBurned = 300,
+                distanceMeters = 5000.0,
+                date = LocalDate.of(2025, 4, 20)
+            ),
+            // Desember 2025 (masuk 6 & 12 bulan, 2 sesi)
+            session(
+                id = "dec25a",
+                sportName = "Bersepeda",
+                durationSeconds = 2400L,
+                caloriesBurned = 400,
+                distanceMeters = 12000.0,
+                date = LocalDate.of(2025, 12, 5)
+            ),
+            session(
+                id = "dec25b",
+                sportName = "Lari",
+                durationSeconds = 1200L,
+                caloriesBurned = 200,
+                distanceMeters = 3000.0,
+                date = LocalDate.of(2025, 12, 21)
+            ),
+            // Januari 2026 (lintas tahun baru)
+            session(
+                id = "jan26",
+                sportName = "Gym",
+                durationSeconds = 3000L,
+                caloriesBurned = 350,
+                distanceMeters = 0.0,
+                date = LocalDate.of(2026, 1, 10)
+            ),
+            // Maret 2026 (bulan berjalan)
+            session(
+                id = "mar26",
+                sportName = "Lari",
+                durationSeconds = 2100L,
+                caloriesBurned = 330,
+                distanceMeters = 5500.0,
+                date = LocalDate.of(2026, 3, 12)
+            ),
+            // Di luar 12 bulan (Maret 2025) tidak boleh masuk
+            session(
+                id = "mar25_old",
+                sportName = "Lari",
+                durationSeconds = 1500L,
+                caloriesBurned = 250,
+                distanceMeters = 4000.0,
+                date = LocalDate.of(2025, 3, 28)
+            )
+        )
+
+        val trend6 = WorkoutAnalyticsCalculator.calculateMonthlyTrend(
+            workouts = workouts,
+            monthsCount = 6,
+            nowMillis = marchNowMillis,
+            timeZone = testTimeZone
+        )
+        assertEquals(6, trend6.size)
+        assertEquals(listOf("Okt", "Nov", "Des", "Jan", "Feb", "Mar"), trend6.map { it.yearMonthLabel })
+        assertEquals("Desember 2025", trend6[2].fullMonthLabel)
+        assertEquals(2, trend6[2].sessionCount)
+        assertEquals(600, trend6[2].totalCalories)
+        assertEquals(3600L, trend6[2].totalDurationSeconds)
+        assertEquals(15000.0, trend6[2].totalDistanceMeters, 0.01)
+
+        assertEquals("Januari 2026", trend6[3].fullMonthLabel)
+        assertEquals(1, trend6[3].sessionCount)
+        assertEquals(350, trend6[3].totalCalories)
+
+        assertEquals("Maret 2026", trend6[5].fullMonthLabel)
+        assertEquals(1, trend6[5].sessionCount)
+        assertEquals(330, trend6[5].totalCalories)
+
+        val trend12 = WorkoutAnalyticsCalculator.calculateMonthlyTrend(
+            workouts = workouts,
+            monthsCount = 12,
+            nowMillis = marchNowMillis,
+            timeZone = testTimeZone
+        )
+        assertEquals(12, trend12.size)
+        assertEquals(
+            listOf("Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des", "Jan", "Feb", "Mar"),
+            trend12.map { it.yearMonthLabel }
+        )
+        assertEquals("April 2025", trend12.first().fullMonthLabel)
+        assertEquals(300, trend12.first().totalCalories)
+        assertEquals(1, trend12.first().sessionCount)
+    }
+
+    @Test
+    fun `calculateMonthlyComparison computes positive and negative delta percentages accurately`() {
+        val workouts = listOf(
+            // November 2026 (bulan lalu): 2 sesi, 500 kcal, 4000s, 10000m
+            session(
+                id = "nov1",
+                sportName = "Lari",
+                durationSeconds = 2000L,
+                caloriesBurned = 250,
+                distanceMeters = 5000.0,
+                date = LocalDate.of(2026, 11, 10)
+            ),
+            session(
+                id = "nov2",
+                sportName = "Lari",
+                durationSeconds = 2000L,
+                caloriesBurned = 250,
+                distanceMeters = 5000.0,
+                date = LocalDate.of(2026, 11, 20)
+            ),
+            // Desember 2026 (bulan ini): 3 sesi (+50%), 625 kcal (+25%), 3000s (-25%), 10000m (0%)
+            session(
+                id = "dec1",
+                sportName = "Lari",
+                durationSeconds = 1000L,
+                caloriesBurned = 225,
+                distanceMeters = 4000.0,
+                date = LocalDate.of(2026, 12, 1)
+            ),
+            session(
+                id = "dec2",
+                sportName = "Bersepeda",
+                durationSeconds = 1000L,
+                caloriesBurned = 200,
+                distanceMeters = 3000.0,
+                date = LocalDate.of(2026, 12, 3)
+            ),
+            session(
+                id = "dec3",
+                sportName = "Lari",
+                durationSeconds = 1000L,
+                caloriesBurned = 200,
+                distanceMeters = 3000.0,
+                date = LocalDate.of(2026, 12, 6)
+            )
+        )
+
+        val comparison = WorkoutAnalyticsCalculator.calculateMonthlyComparison(
+            workouts = workouts,
+            nowMillis = fixedNowMillis,
+            timeZone = testTimeZone
+        )
+
+        assertEquals("Desember 2026", comparison.currentMonth.fullMonthLabel)
+        assertEquals("November 2026", comparison.previousMonth.fullMonthLabel)
+        assertEquals(25, comparison.caloriesDeltaPercent)
+        assertEquals(-25, comparison.durationDeltaPercent)
+        assertEquals(0, comparison.distanceDeltaPercent)
+        assertEquals(50, comparison.sessionsDeltaPercent)
+    }
+
+    @Test
+    fun `calculateMonthlyComparison handles zero previous month safely without division by zero`() {
+        // Kasus 1: Bulan lalu 0, bulan ini punya sesi (jarak tetap 0 untuk uji kasus 0 vs 0 bersamaan)
+        val currentOnlyWorkouts = listOf(
+            session(
+                id = "dec_indoor",
+                sportName = "Yoga",
+                durationSeconds = 1800L,
+                caloriesBurned = 150,
+                distanceMeters = 0.0,
+                date = LocalDate.of(2026, 12, 4)
+            )
+        )
+
+        val comparison = WorkoutAnalyticsCalculator.calculateMonthlyComparison(
+            workouts = currentOnlyWorkouts,
+            nowMillis = fixedNowMillis,
+            timeZone = testTimeZone
+        )
+
+        assertEquals(0, comparison.previousMonth.sessionCount)
+        assertEquals(1, comparison.currentMonth.sessionCount)
+        assertNull(comparison.caloriesDeltaPercent) // 0 -> 150 = Baru (null, tidak divide-by-zero)
+        assertNull(comparison.durationDeltaPercent)
+        assertNull(comparison.sessionsDeltaPercent)
+        assertEquals(0, comparison.distanceDeltaPercent) // 0 -> 0 = netral 0%
+
+        // Kasus 2: Kedua bulan kosong -> semua delta netral 0%
+        val emptyComparison = WorkoutAnalyticsCalculator.calculateMonthlyComparison(
+            workouts = emptyList(),
+            nowMillis = fixedNowMillis,
+            timeZone = testTimeZone
+        )
+        assertEquals(0, emptyComparison.caloriesDeltaPercent)
+        assertEquals(0, emptyComparison.durationDeltaPercent)
+        assertEquals(0, emptyComparison.distanceDeltaPercent)
+        assertEquals(0, emptyComparison.sessionsDeltaPercent)
+    }
+
+    @Test
+    fun `filterWorkoutsForReport filters weekly, monthly, and yearly periods accurately`() {
+        val workouts = listOf(
+            session(id = "today", sportName = "Lari", date = LocalDate.of(2026, 12, 6)),
+            session(id = "dec1", sportName = "Gym", date = LocalDate.of(2026, 12, 1)),
+            session(id = "nov30", sportName = "Yoga", date = LocalDate.of(2026, 11, 30)), // masuk 7 hari (30 Nov..6 Des), di luar bulan Des
+            session(id = "feb10", sportName = "Bersepeda", date = LocalDate.of(2026, 2, 10)),
+            session(id = "prev_year", sportName = "Lari", date = LocalDate.of(2025, 12, 31))
+        )
+
+        val weekly = WorkoutAnalyticsCalculator.filterWorkoutsForReport(
+            workouts = workouts,
+            reportPeriod = ReportPeriod.WEEKLY,
+            nowMillis = fixedNowMillis,
+            timeZone = testTimeZone
+        )
+        assertEquals(listOf("today", "dec1", "nov30"), weekly.map { it.id })
+
+        val monthly = WorkoutAnalyticsCalculator.filterWorkoutsForReport(
+            workouts = workouts,
+            reportPeriod = ReportPeriod.MONTHLY,
+            nowMillis = fixedNowMillis,
+            timeZone = testTimeZone
+        )
+        assertEquals(listOf("today", "dec1"), monthly.map { it.id })
+
+        val yearly = WorkoutAnalyticsCalculator.filterWorkoutsForReport(
+            workouts = workouts,
+            reportPeriod = ReportPeriod.YEARLY,
+            nowMillis = fixedNowMillis,
+            timeZone = testTimeZone
+        )
+        assertEquals(listOf("today", "dec1", "nov30", "feb10"), yearly.map { it.id })
     }
 
     @Test

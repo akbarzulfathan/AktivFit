@@ -111,6 +111,135 @@ class OcrWorkoutParserTest {
     }
 
     @Test
+    fun `parse Huawei Health outdoor cycling screenshot extracts exact metrics`() {
+        val huaweiHealthText = """
+            21:18
+            7,54
+            km
+            Bersepeda di luar ruangan
+            20/11/2026, 21.07
+            Durasi
+            00:23.06
+            Kecepatan rata-rata
+            19,58 km/j
+            Total kalori
+            212 kkal
+            Kalori aktif
+            181 kkal
+            Rerata denyut jantung
+            143 bpm
+            Total ketinggian
+            4,3 m
+            Total turun
+            4,3 m
+        """.trimIndent()
+
+        val draft = OcrWorkoutParser.parse(huaweiHealthText)
+
+        assertEquals("Bersepeda", draft.sportName)
+        assertEquals(1386L, draft.durationSeconds) // 0 jam 23 menit 06 detik
+        assertEquals(7540.0, draft.distanceMeters ?: 0.0, 0.5)
+        assertEquals(212, draft.caloriesBurned)
+        assertEquals(143, draft.avgHeartRate)
+        assertEquals(4, draft.detectedMetricsCount)
+    }
+
+    @Test
+    fun `parse prioritizes total calories over active calories and average bpm over max bpm regardless of order`() {
+        val sampleText = """
+            Outdoor Run
+            20/11/2026, 21.07
+            Durasi
+            00.41.15
+            Kalori aktif
+            315 kkal
+            Total kalori
+            382 kkal
+            Denyut jantung maksimum
+            179 bpm
+            Rata-rata denyut jantung
+            151 bpm
+        """.trimIndent()
+
+        val draft = OcrWorkoutParser.parse(sampleText)
+
+        assertEquals("Lari", draft.sportName)
+        assertEquals(41L * 60L + 15L, draft.durationSeconds)
+        assertEquals(382, draft.caloriesBurned)
+        assertEquals(151, draft.avgHeartRate)
+    }
+
+    @Test
+    fun `parse ignores speed units and elevation meters as distance`() {
+        val sampleText = """
+            Bersepeda di luar ruangan
+            20/11/2026, 21.07
+            Kecepatan rata-rata
+            19,58 km/j
+            Max Speed 32.4 km/h
+            Top 35 kmh
+            Total ketinggian
+            145 m
+            Elevation gain
+            120 m
+            Total turun
+            140 m
+            Total kalori 210 kkal
+        """.trimIndent()
+
+        val draft = OcrWorkoutParser.parse(sampleText)
+
+        assertEquals("Bersepeda", draft.sportName)
+        assertNull(draft.distanceMeters)
+        assertNull(draft.durationSeconds)
+        assertEquals(210, draft.caloriesBurned)
+    }
+
+    @Test
+    fun `spatial reconstruction merges close value-unit pairs while preserving two-column separation`() {
+        val lines = listOf(
+            // Hero metric: angka besar "7,54" + satuan kecil "km" sejajar baseline dan berdekatan
+            SpatialTextLine(text = "7,54", left = 40, top = 100, right = 220, bottom = 190),
+            SpatialTextLine(text = "km", left = 232, top = 154, right = 290, bottom = 188),
+            // Judul olahraga
+            SpatialTextLine(text = "Bersepeda di luar ruangan", left = 40, top = 220, right = 480, bottom = 256),
+            // Tata letak 2 kolom: kiri Total kalori / 212 kkal, kanan Kalori aktif / 181 kkal
+            SpatialTextLine(text = "Total kalori", left = 40, top = 340, right = 250, bottom = 372),
+            SpatialTextLine(text = "Kalori aktif", left = 560, top = 340, right = 760, bottom = 372),
+            SpatialTextLine(text = "212", left = 40, top = 384, right = 120, bottom = 432),
+            SpatialTextLine(text = "kkal", left = 130, top = 404, right = 198, bottom = 432),
+            SpatialTextLine(text = "181", left = 560, top = 384, right = 635, bottom = 432),
+            SpatialTextLine(text = "kkal", left = 645, top = 404, right = 710, bottom = 432),
+            // Baris detak jantung
+            SpatialTextLine(text = "Rerata denyut jantung", left = 40, top = 500, right = 390, bottom = 532),
+            SpatialTextLine(text = "143", left = 40, top = 544, right = 115, bottom = 592),
+            SpatialTextLine(text = "bpm", left = 126, top = 564, right = 196, bottom = 592),
+            // Durasi
+            SpatialTextLine(text = "Durasi", left = 40, top = 660, right = 160, bottom = 692),
+            SpatialTextLine(text = "00:23.06", left = 40, top = 704, right = 240, bottom = 752)
+        )
+
+        val reconstructed = MlKitOcrProcessor.reconstructSpatialText(lines)
+        val reconstructedLines = reconstructed.split("\n")
+
+        assertTrue(reconstructedLines.contains("7,54 km"))
+        assertTrue(reconstructedLines.contains("212 kkal"))
+        assertTrue(reconstructedLines.contains("181 kkal"))
+        assertTrue(reconstructedLines.contains("143 bpm"))
+        // Pastikan kolom kiri dan kanan tidak tergabung ke baris yang sama
+        assertTrue(reconstructedLines.none { it.contains("Total kalori") && it.contains("Kalori aktif") })
+        assertTrue(reconstructedLines.none { it.contains("212") && it.contains("181") })
+
+        // Hasil rekonstruksi spasial diparsing tepat oleh OcrWorkoutParser
+        val draft = OcrWorkoutParser.parse(reconstructed)
+        assertEquals("Bersepeda", draft.sportName)
+        assertEquals(7540.0, draft.distanceMeters ?: 0.0, 0.5)
+        assertEquals(1386L, draft.durationSeconds)
+        assertEquals(212, draft.caloriesBurned)
+        assertEquals(143, draft.avgHeartRate)
+    }
+
+    @Test
     fun `parse empty text returns clean fallback draft`() {
         val draft = OcrWorkoutParser.parse("   \n  ")
 

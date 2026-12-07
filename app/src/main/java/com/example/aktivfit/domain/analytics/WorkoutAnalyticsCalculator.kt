@@ -6,8 +6,11 @@ import com.example.aktivfit.domain.model.WorkoutSource
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.roundToInt
 
 /**
  * Filter rentang periode untuk halaman Riwayat & Analitik Olahraga.
@@ -36,6 +39,18 @@ enum class WorkoutSourceFilter(val label: String) {
 }
 
 /**
+ * Periode laporan untuk fitur Unduh Laporan Riwayat (PDF & CSV).
+ */
+enum class ReportPeriod(
+    val label: String,
+    val subtitle: String
+) {
+    WEEKLY("Mingguan", "7 hari terakhir"),
+    MONTHLY("Bulanan", "Bulan berjalan"),
+    YEARLY("Tahunan", "Tahun berjalan")
+}
+
+/**
  * Ringkasan metrik teragregasi berdasarkan periode dan/atau sumber latihan.
  */
 @Immutable
@@ -57,6 +72,36 @@ data class DailyTrendPoint(
     val totalCalories: Int,
     val totalDurationSeconds: Long,
     val sessionCount: Int
+)
+
+/**
+ * Titik agregasi aktivitas bulanan untuk grafik perbandingan 6 atau 12 bulan terakhir.
+ */
+@Immutable
+data class MonthlyActivityPoint(
+    val year: Int,
+    val month: Int,
+    val yearMonthLabel: String,
+    val fullMonthLabel: String,
+    val sessionCount: Int = 0,
+    val totalCalories: Int = 0,
+    val totalDurationSeconds: Long = 0L,
+    val totalDistanceMeters: Double = 0.0
+)
+
+/**
+ * Ringkasan perbandingan langsung antara bulan berjalan dan bulan sebelumnya.
+ * Nilai delta bernilai `0` saat kedua bulan nol, dan `null` saat bulan lalu `0`
+ * sedangkan bulan berjalan `> 0` (ditampilkan sebagai tren baru tanpa pembagian nol).
+ */
+@Immutable
+data class MonthlyComparisonSummary(
+    val currentMonth: MonthlyActivityPoint,
+    val previousMonth: MonthlyActivityPoint,
+    val caloriesDeltaPercent: Int?,
+    val durationDeltaPercent: Int?,
+    val distanceDeltaPercent: Int?,
+    val sessionsDeltaPercent: Int?
 )
 
 /**
@@ -87,10 +132,12 @@ data class TodayWorkoutSummary(
  * - Filter periode (`7 Hari`, `30 Hari`, `Semua`) & filter sumber (`Semua`, `GPS`, `Indoor`, `OCR`)
  * - Ringkasan metrik periode (sesi, kalori, durasi, jarak, rata-rata durasi)
  * - Data grafik tren 7 hari terakhir (label hari Bahasa Indonesia `Sen`–`Min`)
+ * - Agregasi & perbandingan bulanan (6 Bulan / 12 Bulan terakhir & Bulan Ini vs Bulan Lalu)
+ * - Filter periode laporan ekspor (Mingguan, Bulanan, Tahunan)
  * - Distribusi jenis olahraga (jumlah sesi, proporsi persentase, total kalori)
  * - Perhitungan Streak Harian dan ringkasan khusus Hari Ini
  *
- * Seluruh fungsi menerima `nowMillis` dan `zoneId` (default waktu saat ini & zona lokal)
+ * Seluruh fungsi menerima `nowMillis` dan `zoneId` / `timeZone` secara eksplisit
  * agar perhitungan selalu konsisten dan 100% deterministik saat diuji dengan unit test.
  */
 object WorkoutAnalyticsCalculator {
@@ -128,6 +175,68 @@ object WorkoutAnalyticsCalculator {
             }
             .sortedByDescending { effectiveTimestamp(it) }
             .toList()
+    }
+
+    /**
+     * Memfilter daftar sesi latihan untuk periode laporan unduhan:
+     * - [ReportPeriod.WEEKLY]: 7 hari terakhir (`today - 6 hari` s.d. `today`)
+     * - [ReportPeriod.MONTHLY]: bulan berjalan (`tanggal 1 bulan ini` s.d. `today`)
+     * - [ReportPeriod.YEARLY]: tahun berjalan (`1 Januari tahun ini` s.d. `today`)
+     */
+    fun filterWorkoutsForReport(
+        workouts: List<WorkoutSession>,
+        reportPeriod: ReportPeriod,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): List<WorkoutSession> {
+        val zoneId = timeZone.toZoneId()
+        val today = toLocalDate(nowMillis, zoneId)
+        val startDate = when (reportPeriod) {
+            ReportPeriod.WEEKLY -> today.minusDays(6L)
+            ReportPeriod.MONTHLY -> YearMonth.from(today).atDay(1)
+            ReportPeriod.YEARLY -> LocalDate.of(today.year, 1, 1)
+        }
+
+        return workouts
+            .asSequence()
+            .filter { session ->
+                val date = sessionDate(session, zoneId)
+                date != null && !date.isBefore(startDate) && !date.isAfter(today)
+            }
+            .sortedByDescending { effectiveTimestamp(it) }
+            .toList()
+    }
+
+    /**
+     * Menghasilkan label rentang tanggal ramah Bahasa Indonesia untuk pratinjau & header laporan.
+     */
+    fun formatReportPeriodRangeLabel(
+        reportPeriod: ReportPeriod,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): String {
+        val zoneId = timeZone.toZoneId()
+        val today = toLocalDate(nowMillis, zoneId)
+        return when (reportPeriod) {
+            ReportPeriod.WEEKLY -> {
+                val start = today.minusDays(6L)
+                if (start.monthValue == today.monthValue && start.year == today.year) {
+                    "${start.dayOfMonth} – ${today.dayOfMonth} ${indonesianShortMonthLabel(today.monthValue)} ${today.year}"
+                } else if (start.year == today.year) {
+                    "${start.dayOfMonth} ${indonesianShortMonthLabel(start.monthValue)} – ${today.dayOfMonth} ${indonesianShortMonthLabel(today.monthValue)} ${today.year}"
+                } else {
+                    "${start.dayOfMonth} ${indonesianShortMonthLabel(start.monthValue)} ${start.year} – ${today.dayOfMonth} ${indonesianShortMonthLabel(today.monthValue)} ${today.year}"
+                }
+            }
+
+            ReportPeriod.MONTHLY -> {
+                "${indonesianFullMonthLabel(today.monthValue)} ${today.year}"
+            }
+
+            ReportPeriod.YEARLY -> {
+                "Tahun ${today.year} (Jan – ${indonesianShortMonthLabel(today.monthValue)} ${today.year})"
+            }
+        }
     }
 
     /**
@@ -208,6 +317,130 @@ object WorkoutAnalyticsCalculator {
                 sessionCount = sessionsOnDate.size
             )
         }
+    }
+
+    /**
+     * Menghitung agregasi aktivitas bulanan untuk [monthsCount] bulan terakhir (mis. 6 atau 12 bulan)
+     * berakhir pada bulan dari [nowMillis] menggunakan `YearMonth.minusMonths(...)` yang aman
+     * melewati pergantian tahun.
+     */
+    fun calculateMonthlyTrend(
+        workouts: List<WorkoutSession>,
+        monthsCount: Int = 6,
+        sourceFilter: WorkoutSourceFilter = WorkoutSourceFilter.ALL,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): List<MonthlyActivityPoint> {
+        val safeMonthsCount = monthsCount.coerceAtLeast(1)
+        val zoneId = timeZone.toZoneId()
+        val today = toLocalDate(nowMillis, zoneId)
+        val currentYearMonth = YearMonth.from(today)
+        val startYearMonth = currentYearMonth.minusMonths((safeMonthsCount - 1).toLong())
+
+        val groupedByMonth = workouts
+            .asSequence()
+            .filter { sourceFilter.matches(it.source) }
+            .mapNotNull { session ->
+                val date = sessionDate(session, zoneId) ?: return@mapNotNull null
+                if (date.isAfter(today)) return@mapNotNull null
+                val ym = YearMonth.from(date)
+                if (ym.isBefore(startYearMonth) || ym.isAfter(currentYearMonth)) return@mapNotNull null
+                ym to session
+            }
+            .groupBy(
+                keySelector = { it.first },
+                valueTransform = { it.second }
+            )
+
+        return (0 until safeMonthsCount).map { idx ->
+            val ym = startYearMonth.plusMonths(idx.toLong())
+            val sessionsInMonth = groupedByMonth[ym].orEmpty()
+            MonthlyActivityPoint(
+                year = ym.year,
+                month = ym.monthValue,
+                yearMonthLabel = indonesianShortMonthLabel(ym.monthValue),
+                fullMonthLabel = "${indonesianFullMonthLabel(ym.monthValue)} ${ym.year}",
+                sessionCount = sessionsInMonth.size,
+                totalCalories = sessionsInMonth.sumOf { it.caloriesBurned.coerceAtLeast(0) },
+                totalDurationSeconds = sessionsInMonth.sumOf { it.durationSeconds.coerceAtLeast(0L) },
+                totalDistanceMeters = sessionsInMonth.sumOf { it.distanceMeters.coerceAtLeast(0.0) }
+            )
+        }
+    }
+
+    /**
+     * Menghitung agregasi bulanan untuk tahun kalender berjalan (Januari s.d. bulan berjalan
+     * dari [nowMillis]), digunakan khusus pada rekap tabel bulanan Laporan Tahunan PDF.
+     */
+    fun calculateCalendarYearMonthlyBreakdown(
+        workouts: List<WorkoutSession>,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): List<MonthlyActivityPoint> {
+        val zoneId = timeZone.toZoneId()
+        val today = toLocalDate(nowMillis, zoneId)
+        return calculateMonthlyTrend(
+            workouts = workouts,
+            monthsCount = today.monthValue,
+            sourceFilter = WorkoutSourceFilter.ALL,
+            nowMillis = nowMillis,
+            timeZone = timeZone
+        )
+    }
+
+    /**
+     * Menghitung perbandingan langsung antara **Bulan Ini** dan **Bulan Lalu** beserta
+     * persentase delta masing-masing metrik secara aman tanpa risiko pembagian nol.
+     */
+    fun calculateMonthlyComparison(
+        workouts: List<WorkoutSession>,
+        sourceFilter: WorkoutSourceFilter = WorkoutSourceFilter.ALL,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): MonthlyComparisonSummary {
+        val twoMonths = calculateMonthlyTrend(
+            workouts = workouts,
+            monthsCount = 2,
+            sourceFilter = sourceFilter,
+            nowMillis = nowMillis,
+            timeZone = timeZone
+        )
+        val previousMonth = twoMonths[0]
+        val currentMonth = twoMonths[1]
+
+        return MonthlyComparisonSummary(
+            currentMonth = currentMonth,
+            previousMonth = previousMonth,
+            caloriesDeltaPercent = calculateDeltaPercent(
+                current = currentMonth.totalCalories.toDouble(),
+                previous = previousMonth.totalCalories.toDouble()
+            ),
+            durationDeltaPercent = calculateDeltaPercent(
+                current = currentMonth.totalDurationSeconds.toDouble(),
+                previous = previousMonth.totalDurationSeconds.toDouble()
+            ),
+            distanceDeltaPercent = calculateDeltaPercent(
+                current = currentMonth.totalDistanceMeters,
+                previous = previousMonth.totalDistanceMeters
+            ),
+            sessionsDeltaPercent = calculateDeltaPercent(
+                current = currentMonth.sessionCount.toDouble(),
+                previous = previousMonth.sessionCount.toDouble()
+            )
+        )
+    }
+
+    /**
+     * Menghitung persentase perubahan secara aman terhadap nilai sebelumnya `0`:
+     * - Keduanya `<= 0` -> `0` (netral 0%)
+     * - Sebelumnya `<= 0` dan saat ini `> 0` -> `null` (menandakan metrik baru, tanpa bagi nol)
+     * - Sebelumnya `> 0` -> pembulatan terdekat dari `((current - previous) / previous) * 100`
+     */
+    internal fun calculateDeltaPercent(current: Double, previous: Double): Int? {
+        if (previous <= 0.0) {
+            return if (current <= 0.0) 0 else null
+        }
+        return (((current - previous) / previous) * 100.0).roundToInt()
     }
 
     /**
@@ -319,6 +552,44 @@ object WorkoutAnalyticsCalculator {
         DayOfWeek.FRIDAY -> "Jum"
         DayOfWeek.SATURDAY -> "Sab"
         DayOfWeek.SUNDAY -> "Min"
+    }
+
+    /**
+     * Label singkat bulan Bahasa Indonesia (`Jan`–`Des`).
+     */
+    fun indonesianShortMonthLabel(month: Int): String = when (month) {
+        1 -> "Jan"
+        2 -> "Feb"
+        3 -> "Mar"
+        4 -> "Apr"
+        5 -> "Mei"
+        6 -> "Jun"
+        7 -> "Jul"
+        8 -> "Agu"
+        9 -> "Sep"
+        10 -> "Okt"
+        11 -> "Nov"
+        12 -> "Des"
+        else -> "-"
+    }
+
+    /**
+     * Label lengkap bulan Bahasa Indonesia (`Januari`–`Desember`).
+     */
+    fun indonesianFullMonthLabel(month: Int): String = when (month) {
+        1 -> "Januari"
+        2 -> "Februari"
+        3 -> "Maret"
+        4 -> "April"
+        5 -> "Mei"
+        6 -> "Juni"
+        7 -> "Juli"
+        8 -> "Agustus"
+        9 -> "September"
+        10 -> "Oktober"
+        11 -> "November"
+        12 -> "Desember"
+        else -> "-"
     }
 
     private fun effectiveTimestamp(session: WorkoutSession): Long {

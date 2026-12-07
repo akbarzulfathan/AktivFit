@@ -1,6 +1,8 @@
 package com.example.aktivfit.ui.screens.analytics
 
 import android.content.res.Configuration
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -12,6 +14,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,15 +34,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.Button
@@ -51,6 +62,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -60,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,9 +94,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.aktivfit.data.export.ReportFormat
 import com.example.aktivfit.domain.analytics.AnalyticsPeriodFilter
 import com.example.aktivfit.domain.analytics.DailyTrendPoint
+import com.example.aktivfit.domain.analytics.MonthlyActivityPoint
+import com.example.aktivfit.domain.analytics.MonthlyComparisonSummary
 import com.example.aktivfit.domain.analytics.PeriodMetricsSummary
+import com.example.aktivfit.domain.analytics.ReportPeriod
 import com.example.aktivfit.domain.analytics.SportDistributionItem
 import com.example.aktivfit.domain.analytics.WorkoutAnalyticsCalculator
 import com.example.aktivfit.domain.analytics.WorkoutSourceFilter
@@ -105,8 +122,10 @@ import kotlin.math.roundToInt
 /**
  * Layar penuh Riwayat & Analitik Olahraga (`history_analytics`).
  * Menampilkan filter periode & sumber, ringkasan analitik, grafik tren 7 hari berbasis
- * Native Compose `Canvas`, distribusi olahraga, serta daftar riwayat latihan terurut terbaru.
+ * Native Compose `Canvas`, perbandingan bulanan (Bulan Ini vs Bulan Lalu & grafik 6/12 bulan),
+ * fitur unduh laporan PDF/CSV, distribusi olahraga, serta daftar riwayat latihan terurut terbaru.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryAnalyticsScreen(
     onNavigateBack: () -> Unit,
@@ -121,12 +140,38 @@ fun HistoryAnalyticsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // 2 launcher CreateDocument terpisah untuk MIME type PDF dan CSV (tanpa izin storage)
+    val pdfDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ReportFormat.PDF.mimeType)
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportReportToUri(uri = uri, format = ReportFormat.PDF)
+        }
+    }
+
+    val csvDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ReportFormat.CSV.mimeType)
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportReportToUri(uri = uri, format = ReportFormat.CSV)
+        }
+    }
+
     LaunchedEffect(deletedFeedbackMessage) {
         val message = deletedFeedbackMessage
         if (!message.isNullOrBlank()) {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
             onConsumeDeletedFeedback()
+        }
+    }
+
+    LaunchedEffect(uiState.exportFeedbackNonce) {
+        val message = uiState.exportFeedbackMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
+            viewModel.onConsumeExportFeedback()
         }
     }
 
@@ -138,6 +183,10 @@ fun HistoryAnalyticsScreen(
         onSelectSource = viewModel::onSelectSource,
         onSelectChartMetric = viewModel::onSelectChartMetric,
         onSelectBarIndex = viewModel::onSelectBarIndex,
+        onSelectMonthlyRange = viewModel::onSelectMonthlyRange,
+        onSelectMonthlyMetric = viewModel::onSelectMonthlyMetric,
+        onSelectMonthlyBarIndex = viewModel::onSelectMonthlyBarIndex,
+        onOpenExportSheet = viewModel::onOpenExportSheet,
         onResetFilters = viewModel::onResetFilters,
         onWorkoutClick = onWorkoutClick,
         onStartWorkoutCatalog = onStartWorkoutCatalog,
@@ -145,6 +194,34 @@ fun HistoryAnalyticsScreen(
         onRetry = viewModel::observeAnalytics,
         modifier = modifier
     )
+
+    if (uiState.isExportSheetVisible) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = viewModel::onDismissExportSheet,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = AktivFitTheme.colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            ExportReportSheetContent(
+                selectedPeriod = uiState.selectedReportPeriod,
+                selectedFormat = uiState.selectedReportFormat,
+                previewSummary = uiState.exportPreviewSummary,
+                previewRangeLabel = uiState.exportPreviewRangeLabel,
+                isExporting = uiState.isExporting,
+                onSelectPeriod = viewModel::onSelectReportPeriod,
+                onSelectFormat = viewModel::onSelectReportFormat,
+                onConfirmDownload = {
+                    val suggestedFileName = viewModel.buildSuggestedExportFileName()
+                    when (uiState.selectedReportFormat) {
+                        ReportFormat.PDF -> pdfDocumentLauncher.launch(suggestedFileName)
+                        ReportFormat.CSV -> csvDocumentLauncher.launch(suggestedFileName)
+                    }
+                }
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -157,6 +234,10 @@ fun HistoryAnalyticsScreenContent(
     onSelectSource: (WorkoutSourceFilter) -> Unit,
     onSelectChartMetric: (TrendChartMetric) -> Unit,
     onSelectBarIndex: (Int) -> Unit,
+    onSelectMonthlyRange: (MonthlyRangeOption) -> Unit,
+    onSelectMonthlyMetric: (MonthlyChartMetric) -> Unit,
+    onSelectMonthlyBarIndex: (Int) -> Unit,
+    onOpenExportSheet: () -> Unit,
     onResetFilters: () -> Unit,
     onWorkoutClick: (String) -> Unit,
     onStartWorkoutCatalog: () -> Unit,
@@ -196,6 +277,16 @@ fun HistoryAnalyticsScreenContent(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onOpenExportSheet,
+                        enabled = !uiState.isLoading && uiState.errorMessage == null
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Unduh Laporan",
+                            tint = extendedColors.accentTeal
+                        )
+                    }
                     StreakBadgePill(
                         streakDays = uiState.dailyStreak,
                         modifier = Modifier.padding(end = 12.dp)
@@ -315,7 +406,22 @@ fun HistoryAnalyticsScreenContent(
                         )
                     }
 
-                    // 4. Kartu Distribusi Olahraga
+                    // 4. Perbandingan Bulanan (Ringkasan Bulan Ini vs Bulan Lalu + Grafik 6/12 Bulan)
+                    item(key = "analytics_monthly_comparison") {
+                        MonthlyComparisonSection(
+                            comparison = uiState.monthlyComparison,
+                            monthlyTrend = uiState.monthlyTrend,
+                            selectedRange = uiState.selectedMonthlyRange,
+                            selectedMetric = uiState.selectedMonthlyMetric,
+                            selectedBarIndex = uiState.selectedMonthlyBarIndex,
+                            onSelectRange = onSelectMonthlyRange,
+                            onSelectMetric = onSelectMonthlyMetric,
+                            onSelectBarIndex = onSelectMonthlyBarIndex,
+                            animateBars = animateCharts
+                        )
+                    }
+
+                    // 5. Kartu Distribusi Olahraga
                     if (uiState.sportDistribution.isNotEmpty()) {
                         item(key = "analytics_sport_distribution") {
                             SportDistributionCard(
@@ -325,7 +431,7 @@ fun HistoryAnalyticsScreenContent(
                         }
                     }
 
-                    // 5. Header Daftar Riwayat Latihan
+                    // 6. Header Daftar Riwayat Latihan
                     item(key = "analytics_history_header") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -897,6 +1003,973 @@ private fun SevenDayTrendChartCard(
     }
 }
 
+/**
+ * Bagian **Perbandingan Bulanan** berisi:
+ * 1. Ringkasan Bulan Ini vs Bulan Lalu dengan badge persentase tren (`+...%` / `Baru` aksen Teal,
+ *    `-...%` aksen Rose, atau `0%` netral).
+ * 2. Grafik Batang Komparasi Bulanan (Native Compose `Canvas`) mendukung rentang 6 / 12 Bulan
+ *    dan metrik Kalori / Durasi / Jarak / Sesi, responsif tanpa tabrakan label di layar HP.
+ */
+@Composable
+fun MonthlyComparisonSection(
+    comparison: MonthlyComparisonSummary?,
+    monthlyTrend: List<MonthlyActivityPoint>,
+    selectedRange: MonthlyRangeOption,
+    selectedMetric: MonthlyChartMetric,
+    selectedBarIndex: Int?,
+    onSelectRange: (MonthlyRangeOption) -> Unit,
+    onSelectMetric: (MonthlyChartMetric) -> Unit,
+    onSelectBarIndex: (Int) -> Unit,
+    animateBars: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = AktivFitTheme.colors
+    val safeMonthlyTrend = remember(monthlyTrend, selectedRange) {
+        if (monthlyTrend.isNotEmpty()) {
+            monthlyTrend
+        } else {
+            WorkoutAnalyticsCalculator.calculateMonthlyTrend(
+                workouts = emptyList(),
+                monthsCount = selectedRange.monthsCount
+            )
+        }
+    }
+    val safeComparison = comparison ?: WorkoutAnalyticsCalculator.calculateMonthlyComparison(emptyList())
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Kartu 1: Ringkasan Bulan Ini vs Bulan Lalu
+        GlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(extendedColors.accentTealContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarMonth,
+                        contentDescription = null,
+                        tint = extendedColors.accentTeal,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Perbandingan Bulanan",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = extendedColors.textPrimary
+                    )
+                    Text(
+                        text = "${safeComparison.currentMonth.fullMonthLabel} vs ${safeComparison.previousMonth.fullMonthLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extendedColors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MonthlyDeltaMetricTile(
+                    label = "Kalori",
+                    currentValue = "${formatIndonesianInt(safeComparison.currentMonth.totalCalories)} kcal",
+                    previousValue = "Lalu: ${formatIndonesianInt(safeComparison.previousMonth.totalCalories)} kcal",
+                    deltaPercent = safeComparison.caloriesDeltaPercent,
+                    modifier = Modifier.weight(1f)
+                )
+                MonthlyDeltaMetricTile(
+                    label = "Durasi",
+                    currentValue = formatCompactDuration(safeComparison.currentMonth.totalDurationSeconds),
+                    previousValue = "Lalu: ${formatCompactDuration(safeComparison.previousMonth.totalDurationSeconds)}",
+                    deltaPercent = safeComparison.durationDeltaPercent,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MonthlyDeltaMetricTile(
+                    label = "Jarak",
+                    currentValue = "${formatDistanceKm(safeComparison.currentMonth.totalDistanceMeters)} km",
+                    previousValue = "Lalu: ${formatDistanceKm(safeComparison.previousMonth.totalDistanceMeters)} km",
+                    deltaPercent = safeComparison.distanceDeltaPercent,
+                    modifier = Modifier.weight(1f)
+                )
+                MonthlyDeltaMetricTile(
+                    label = "Sesi",
+                    currentValue = "${formatIndonesianInt(safeComparison.currentMonth.sessionCount)} sesi",
+                    previousValue = "Lalu: ${formatIndonesianInt(safeComparison.previousMonth.sessionCount)} sesi",
+                    deltaPercent = safeComparison.sessionsDeltaPercent,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Kartu 2: Grafik Batang Komparasi Bulanan (6 Bulan / 12 Bulan & 4 Metrik)
+        MonthlyBarChartCard(
+            monthlyTrend = safeMonthlyTrend,
+            selectedRange = selectedRange,
+            selectedMetric = selectedMetric,
+            selectedBarIndex = selectedBarIndex,
+            onSelectRange = onSelectRange,
+            onSelectMetric = onSelectMetric,
+            onSelectBarIndex = onSelectBarIndex,
+            animateBars = animateBars
+        )
+    }
+}
+
+@Composable
+private fun MonthlyDeltaMetricTile(
+    label: String,
+    currentValue: String,
+    previousValue: String,
+    deltaPercent: Int?,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = extendedColors.glassBorder,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = extendedColors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            MonthlyDeltaBadge(deltaPercent = deltaPercent)
+        }
+        Text(
+            text = currentValue,
+            style = AktivFitNumericStyles.metricMedium,
+            color = extendedColors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = previousValue,
+            style = AktivFitNumericStyles.metricUnit,
+            color = extendedColors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun MonthlyDeltaBadge(deltaPercent: Int?) {
+    val extendedColors = AktivFitTheme.colors
+
+    val (text, tint, container, icon) = when {
+        deltaPercent == null -> Quadruple(
+            "Baru",
+            extendedColors.accentTeal,
+            extendedColors.accentTealContainer,
+            Icons.AutoMirrored.Rounded.TrendingUp
+        )
+
+        deltaPercent > 0 -> Quadruple(
+            "+$deltaPercent%",
+            extendedColors.accentTeal,
+            extendedColors.accentTealContainer,
+            Icons.AutoMirrored.Rounded.TrendingUp
+        )
+
+        deltaPercent < 0 -> Quadruple(
+            "$deltaPercent%",
+            extendedColors.heartRateRose,
+            extendedColors.heartRateRoseContainer,
+            Icons.AutoMirrored.Rounded.TrendingDown
+        )
+
+        else -> Quadruple(
+            "0%",
+            extendedColors.textSecondary,
+            MaterialTheme.colorScheme.surfaceVariant,
+            null
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(container)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+        Text(
+            text = text,
+            style = AktivFitNumericStyles.badgeLabel,
+            color = tint,
+            maxLines = 1
+        )
+    }
+}
+
+private data class Quadruple<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D
+)
+
+@Composable
+private fun MonthlyBarChartCard(
+    monthlyTrend: List<MonthlyActivityPoint>,
+    selectedRange: MonthlyRangeOption,
+    selectedMetric: MonthlyChartMetric,
+    selectedBarIndex: Int?,
+    onSelectRange: (MonthlyRangeOption) -> Unit,
+    onSelectMetric: (MonthlyChartMetric) -> Unit,
+    onSelectBarIndex: (Int) -> Unit,
+    animateBars: Boolean
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    val rawValues = monthlyTrend.map { point ->
+        when (selectedMetric) {
+            MonthlyChartMetric.CALORIES -> point.totalCalories.toFloat()
+            MonthlyChartMetric.DURATION -> point.totalDurationSeconds / 60f
+            MonthlyChartMetric.DISTANCE -> (point.totalDistanceMeters / 1000.0).toFloat()
+            MonthlyChartMetric.SESSIONS -> point.sessionCount.toFloat()
+        }
+    }
+    val maxValue = (rawValues.maxOrNull() ?: 0f).coerceAtLeast(1f)
+    val hasChartData = rawValues.any { it > 0f }
+
+    val currentMonthIndex = monthlyTrend.lastIndex
+    val activeDetailIndex = selectedBarIndex?.takeIf { it in monthlyTrend.indices }
+        ?: currentMonthIndex.takeIf { it >= 0 }
+
+    val animatedRatios = rawValues.mapIndexed { idx, value ->
+        val targetRatio = if (hasChartData) (value / maxValue).coerceIn(0f, 1f) else 0f
+        if (animateBars) {
+            val anim by animateFloatAsState(
+                targetValue = targetRatio,
+                animationSpec = tween(
+                    durationMillis = 520,
+                    delayMillis = idx * 25,
+                    easing = FastOutSlowInEasing
+                ),
+                label = "monthly_bar_$idx"
+            )
+            anim
+        } else {
+            targetRatio
+        }
+    }
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        // Header + Toggle 6 Bulan / 12 Bulan
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Grafik Bulanan",
+                style = MaterialTheme.typography.titleMedium,
+                color = extendedColors.textPrimary
+            )
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                MonthlyRangeOption.entries.forEach { range ->
+                    val active = range == selectedRange
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (active) extendedColors.accentTealContainer else Color.Transparent
+                            )
+                            .clickable(role = Role.Button) { onSelectRange(range) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = range.label,
+                            style = AktivFitNumericStyles.badgeLabel,
+                            color = if (active) extendedColors.accentTeal else extendedColors.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Pilihan 4 metrik: Kalori / Durasi / Jarak / Sesi
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MonthlyChartMetric.entries.forEach { metric ->
+                val active = metric == selectedMetric
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (active) {
+                                extendedColors.accentTealContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            }
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (active) {
+                                extendedColors.accentTeal.copy(alpha = 0.55f)
+                            } else {
+                                extendedColors.glassBorder
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable(role = Role.Button) { onSelectMetric(metric) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = metric.label,
+                        style = AktivFitNumericStyles.badgeLabel,
+                        color = if (active) extendedColors.accentTeal else extendedColors.textSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Kartu detail interaktif saat salah satu batang bulan diketuk (default: bulan berjalan)
+        val detailPoint = activeDetailIndex?.let { monthlyTrend[it] }
+        if (detailPoint != null) {
+            val isCurrentMonth = activeDetailIndex == currentMonthIndex
+            val primaryValue = when (selectedMetric) {
+                MonthlyChartMetric.CALORIES -> "${formatIndonesianInt(detailPoint.totalCalories)} kcal"
+                MonthlyChartMetric.DURATION -> formatCompactDuration(detailPoint.totalDurationSeconds)
+                MonthlyChartMetric.DISTANCE -> "${formatDistanceKm(detailPoint.totalDistanceMeters)} km"
+                MonthlyChartMetric.SESSIONS -> "${formatIndonesianInt(detailPoint.sessionCount)} sesi"
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(extendedColors.accentTealContainer.copy(alpha = 0.48f))
+                    .border(
+                        width = 1.dp,
+                        color = extendedColors.accentTeal.copy(alpha = 0.25f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isCurrentMonth) {
+                            "${detailPoint.fullMonthLabel} (Bulan Ini)"
+                        } else {
+                            detailPoint.fullMonthLabel
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = extendedColors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = primaryValue,
+                        style = AktivFitNumericStyles.metricSmall,
+                        color = extendedColors.accentTeal
+                    )
+                }
+                Text(
+                    text = "${detailPoint.sessionCount} sesi • ${formatIndonesianInt(detailPoint.totalCalories)} kcal • ${formatCompactDuration(detailPoint.totalDurationSeconds)} • ${formatDistanceKm(detailPoint.totalDistanceMeters)} km",
+                    style = AktivFitNumericStyles.metricUnit,
+                    color = extendedColors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Area grafik responsif: mode 12 Bulan scrollable horizontal dengan slot minimum 40.dp
+        // agar label Jan–Des tidak pernah saling bertumpuk pada layar HP standar.
+        val accentTeal = extendedColors.accentTeal
+        val currentMonthBarColor = extendedColors.accentTeal.copy(alpha = 0.78f)
+        val regularBarColor = extendedColors.accentTeal.copy(alpha = 0.38f)
+        val gridLineColor = extendedColors.chartGridLine
+        val emptyBarColor = extendedColors.progressTrack
+
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val availableWidth = this.maxWidth
+            val minSlotWidth = if (monthlyTrend.size > 6) 40.dp else 44.dp
+            val neededWidth = minSlotWidth * monthlyTrend.size
+            val isHorizontallyScrollable = neededWidth > availableWidth
+            val chartWidth = if (isHorizontallyScrollable) neededWidth else availableWidth
+            val horizontalScrollState = rememberScrollState()
+
+            LaunchedEffect(selectedRange, monthlyTrend.size, isHorizontallyScrollable) {
+                if (isHorizontallyScrollable) {
+                    horizontalScrollState.scrollTo(horizontalScrollState.maxValue)
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val scrollModifier = if (isHorizontallyScrollable) {
+                    Modifier.horizontalScroll(horizontalScrollState)
+                } else {
+                    Modifier
+                }
+
+                Box(modifier = Modifier.fillMaxWidth().then(scrollModifier)) {
+                    Column(modifier = Modifier.width(chartWidth)) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(152.dp)
+                                .pointerInput(monthlyTrend.size) {
+                                    detectTapGestures { offset ->
+                                        if (size.width > 0 && monthlyTrend.isNotEmpty()) {
+                                            val slotWidth =
+                                                size.width.toFloat() / monthlyTrend.size.toFloat()
+                                            val tappedIndex = (offset.x / slotWidth)
+                                                .toInt()
+                                                .coerceIn(0, monthlyTrend.lastIndex)
+                                            onSelectBarIndex(tappedIndex)
+                                        }
+                                    }
+                                }
+                        ) {
+                            val chartTop = 8.dp.toPx()
+                            val chartBottom = size.height - 4.dp.toPx()
+                            val chartHeight = (chartBottom - chartTop).coerceAtLeast(1f)
+
+                            // 3 garis panduan horizontal halus
+                            listOf(0f, 0.5f, 1f).forEach { ratio ->
+                                val y = chartBottom - (chartHeight * ratio)
+                                drawLine(
+                                    color = gridLineColor,
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
+
+                            val count = monthlyTrend.size
+                            val slotWidth = size.width / count.toFloat()
+                            val barWidth = (slotWidth * 0.48f).coerceIn(14.dp.toPx(), 28.dp.toPx())
+                            val cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                            val minPlaceholderHeight = 6.dp.toPx()
+
+                            for (i in 0 until count) {
+                                val ratio = animatedRatios[i]
+                                val isSelected = activeDetailIndex == i
+                                val isCurrentMonth = i == currentMonthIndex
+                                val barLeft = i * slotWidth + (slotWidth - barWidth) / 2f
+
+                                // Track latar tipis
+                                drawRoundRect(
+                                    color = emptyBarColor.copy(alpha = 0.42f),
+                                    topLeft = Offset(barLeft, chartTop),
+                                    size = Size(barWidth, chartHeight),
+                                    cornerRadius = cornerRadius
+                                )
+
+                                if (ratio > 0.005f) {
+                                    val barHeight =
+                                        (chartHeight * ratio).coerceAtLeast(minPlaceholderHeight)
+                                    val barTop = chartBottom - barHeight
+                                    val barColor = when {
+                                        isSelected -> accentTeal
+                                        isCurrentMonth -> currentMonthBarColor
+                                        else -> regularBarColor
+                                    }
+                                    drawRoundRect(
+                                        color = barColor,
+                                        topLeft = Offset(barLeft, barTop),
+                                        size = Size(barWidth, barHeight),
+                                        cornerRadius = cornerRadius
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Label bulan singkat (Jul–Des / Jan–Des) tanpa bertumpuk
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            monthlyTrend.forEachIndexed { idx, point ->
+                                val isSelected = activeDetailIndex == idx
+                                val isCurrentMonth = idx == currentMonthIndex
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isSelected) {
+                                                extendedColors.accentTealContainer.copy(alpha = 0.5f)
+                                            } else {
+                                                Color.Transparent
+                                            }
+                                        )
+                                        .clickable(role = Role.Button) { onSelectBarIndex(idx) }
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = point.yearMonthLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected || isCurrentMonth) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Medium
+                                        },
+                                        color = when {
+                                            isSelected -> extendedColors.accentTeal
+                                            isCurrentMonth -> extendedColors.textPrimary
+                                            else -> extendedColors.textSecondary
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isHorizontallyScrollable) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Geser ke kiri/kanan untuk melihat seluruh 12 bulan",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extendedColors.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Konten `ModalBottomSheet` **"Unduh Laporan Riwayat"** yang mendukung pemilihan periode
+ * (`Mingguan`, `Bulanan`, `Tahunan`), pratinjau langsung metrik periode terpilih, pemilihan format
+ * (`PDF` & `CSV`), serta tombol aksi unduh dengan penanganan 0 sesi dan status loading.
+ */
+@Composable
+fun ExportReportSheetContent(
+    selectedPeriod: ReportPeriod,
+    selectedFormat: ReportFormat,
+    previewSummary: PeriodMetricsSummary,
+    previewRangeLabel: String,
+    isExporting: Boolean,
+    onSelectPeriod: (ReportPeriod) -> Unit,
+    onSelectFormat: (ReportFormat) -> Unit,
+    onConfirmDownload: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = AktivFitTheme.colors
+    val hasSessions = previewSummary.totalSessions > 0
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Header Bottom Sheet
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(extendedColors.accentTealContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = extendedColors.accentTeal,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column {
+                Text(
+                    text = "Unduh Laporan Riwayat",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = extendedColors.textPrimary
+                )
+                Text(
+                    text = "Pilih periode dan format file yang ingin disimpan",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extendedColors.textSecondary
+                )
+            }
+        }
+
+        // 1. Pilihan Periode Laporan
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Periode Laporan",
+                style = MaterialTheme.typography.labelLarge,
+                color = extendedColors.textPrimary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ReportPeriod.entries.forEach { period ->
+                    val selected = period == selectedPeriod
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (selected) {
+                                    extendedColors.accentTealContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                }
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) {
+                                    extendedColors.accentTeal
+                                } else {
+                                    extendedColors.glassBorder
+                                },
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable(enabled = !isExporting, role = Role.Button) {
+                                onSelectPeriod(period)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = period.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) extendedColors.accentTeal else extendedColors.textPrimary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = period.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extendedColors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Kartu Pratinjau Langsung Periode Terpilih
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                .border(
+                    width = 1.dp,
+                    color = extendedColors.glassBorder,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Pratinjau ${selectedPeriod.label}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = extendedColors.textPrimary
+                )
+                Text(
+                    text = previewRangeLabel.ifBlank { selectedPeriod.subtitle },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extendedColors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ExportPreviewStatItem(
+                    label = "Total Sesi",
+                    value = "${formatIndonesianInt(previewSummary.totalSessions)} sesi",
+                    modifier = Modifier.weight(1f)
+                )
+                ExportPreviewStatItem(
+                    label = "Total Kalori",
+                    value = "${formatIndonesianInt(previewSummary.totalCalories)} kcal",
+                    modifier = Modifier.weight(1f)
+                )
+                ExportPreviewStatItem(
+                    label = "Total Jarak",
+                    value = "${formatDistanceKm(previewSummary.totalDistanceMeters)} km",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 3. Pilihan Format File (PDF / CSV)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Format File",
+                style = MaterialTheme.typography.labelLarge,
+                color = extendedColors.textPrimary
+            )
+            ReportFormat.entries.forEach { format ->
+                val selected = format == selectedFormat
+                val icon = when (format) {
+                    ReportFormat.PDF -> Icons.Rounded.PictureAsPdf
+                    ReportFormat.CSV -> Icons.Rounded.TableChart
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (selected) {
+                                extendedColors.accentTealContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            }
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) {
+                                extendedColors.accentTeal
+                            } else {
+                                extendedColors.glassBorder
+                            },
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable(enabled = !isExporting, role = Role.Button) {
+                            onSelectFormat(format)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (selected) {
+                                    extendedColors.accentTeal.copy(alpha = 0.18f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (selected) extendedColors.accentTeal else extendedColors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = format.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = extendedColors.textPrimary
+                        )
+                        Text(
+                            text = format.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extendedColors.textSecondary
+                        )
+                    }
+
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Terpilih",
+                            tint = extendedColors.accentTeal,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Pesan ramah bila belum ada sesi pada periode terpilih
+        if (!hasSessions) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(extendedColors.statusWarningContainer.copy(alpha = 0.7f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = extendedColors.statusWarning,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Belum ada sesi latihan pada periode ${selectedPeriod.label.lowercase()} untuk diunduh. Pilih periode lain atau catat latihan terlebih dahulu.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extendedColors.textPrimary
+                )
+            }
+        }
+
+        // 4. Tombol Unduh Laporan
+        Button(
+            onClick = onConfirmDownload,
+            enabled = hasSessions && !isExporting,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        ) {
+            if (isExporting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(text = "Menyimpan laporan...")
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = "Unduh Laporan")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportPreviewStatItem(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = AktivFitTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = extendedColors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = AktivFitNumericStyles.metricSmall,
+            color = extendedColors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @Composable
 private fun SportDistributionCard(
     items: List<SportDistributionItem>,
@@ -1312,6 +2385,27 @@ private fun HistoryEmptyStateCard(
     }
 }
 
+private fun previewSampleMonthlyTrend(): List<MonthlyActivityPoint> = listOf(
+    MonthlyActivityPoint(2026, 7, "Jul", "Juli 2026", 8, 2450, 14_400L, 32_000.0),
+    MonthlyActivityPoint(2026, 8, "Agu", "Agustus 2026", 10, 3120, 18_900L, 41_500.0),
+    MonthlyActivityPoint(2026, 9, "Sep", "September 2026", 7, 2180, 12_600L, 28_400.0),
+    MonthlyActivityPoint(2026, 10, "Okt", "Oktober 2026", 12, 3680, 21_600L, 49_200.0),
+    MonthlyActivityPoint(2026, 11, "Nov", "November 2026", 9, 2900, 17_100L, 38_000.0),
+    MonthlyActivityPoint(2026, 12, "Des", "Desember 2026", 11, 3480, 16_200L, 45_600.0)
+)
+
+private fun previewSampleMonthlyComparison(): MonthlyComparisonSummary {
+    val trend = previewSampleMonthlyTrend()
+    return MonthlyComparisonSummary(
+        currentMonth = trend[5],
+        previousMonth = trend[4],
+        caloriesDeltaPercent = 20,
+        durationDeltaPercent = -5,
+        distanceDeltaPercent = 20,
+        sessionsDeltaPercent = 22
+    )
+}
+
 private fun previewPopulatedAnalyticsState(): HistoryAnalyticsUiState {
     val sampleDate = LocalDate.of(2026, 12, 6)
     val sampleWorkouts = listOf(
@@ -1366,6 +2460,8 @@ private fun previewPopulatedAnalyticsState(): HistoryAnalyticsUiState {
         selectedBarIndex = 6,
         periodSummary = WorkoutAnalyticsCalculator.summarizeFilteredWorkouts(sampleWorkouts),
         dailyTrend = trend,
+        monthlyTrend = previewSampleMonthlyTrend(),
+        monthlyComparison = previewSampleMonthlyComparison(),
         sportDistribution = WorkoutAnalyticsCalculator.calculateSportDistribution(sampleWorkouts),
         workouts = sampleWorkouts,
         hasAnyRecordedWorkouts = true,
@@ -1410,6 +2506,10 @@ private fun HistoryAnalyticsPopulatedLightPreview() {
                 onSelectSource = {},
                 onSelectChartMetric = {},
                 onSelectBarIndex = {},
+                onSelectMonthlyRange = {},
+                onSelectMonthlyMetric = {},
+                onSelectMonthlyBarIndex = {},
+                onOpenExportSheet = {},
                 onResetFilters = {},
                 onWorkoutClick = {},
                 onStartWorkoutCatalog = {},
@@ -1438,6 +2538,10 @@ private fun HistoryAnalyticsPopulatedDarkPreview() {
                 onSelectSource = {},
                 onSelectChartMetric = {},
                 onSelectBarIndex = {},
+                onSelectMonthlyRange = {},
+                onSelectMonthlyMetric = {},
+                onSelectMonthlyBarIndex = {},
+                onOpenExportSheet = {},
                 onResetFilters = {},
                 onWorkoutClick = {},
                 onStartWorkoutCatalog = {},
@@ -1466,6 +2570,10 @@ private fun HistoryAnalyticsEmptyLightPreview() {
                 onSelectSource = {},
                 onSelectChartMetric = {},
                 onSelectBarIndex = {},
+                onSelectMonthlyRange = {},
+                onSelectMonthlyMetric = {},
+                onSelectMonthlyBarIndex = {},
+                onOpenExportSheet = {},
                 onResetFilters = {},
                 onWorkoutClick = {},
                 onStartWorkoutCatalog = {},
@@ -1494,12 +2602,128 @@ private fun HistoryAnalyticsEmptyDarkPreview() {
                 onSelectSource = {},
                 onSelectChartMetric = {},
                 onSelectBarIndex = {},
+                onSelectMonthlyRange = {},
+                onSelectMonthlyMetric = {},
+                onSelectMonthlyBarIndex = {},
+                onOpenExportSheet = {},
                 onResetFilters = {},
                 onWorkoutClick = {},
                 onStartWorkoutCatalog = {},
                 onOpenOcrScan = {},
                 onRetry = {},
                 animateCharts = false
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "Perbandingan Bulanan - Light",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_NO
+)
+@Composable
+private fun MonthlyComparisonSectionLightPreview() {
+    AktivFitTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Box(modifier = Modifier.padding(16.dp)) {
+                MonthlyComparisonSection(
+                    comparison = previewSampleMonthlyComparison(),
+                    monthlyTrend = previewSampleMonthlyTrend(),
+                    selectedRange = MonthlyRangeOption.SIX_MONTHS,
+                    selectedMetric = MonthlyChartMetric.CALORIES,
+                    selectedBarIndex = 5,
+                    onSelectRange = {},
+                    onSelectMetric = {},
+                    onSelectBarIndex = {},
+                    animateBars = false
+                )
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "Perbandingan Bulanan - Dark",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_YES
+)
+@Composable
+private fun MonthlyComparisonSectionDarkPreview() {
+    AktivFitTheme(darkTheme = true) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Box(modifier = Modifier.padding(16.dp)) {
+                MonthlyComparisonSection(
+                    comparison = previewSampleMonthlyComparison(),
+                    monthlyTrend = previewSampleMonthlyTrend(),
+                    selectedRange = MonthlyRangeOption.SIX_MONTHS,
+                    selectedMetric = MonthlyChartMetric.CALORIES,
+                    selectedBarIndex = 5,
+                    onSelectRange = {},
+                    onSelectMetric = {},
+                    onSelectBarIndex = {},
+                    animateBars = false
+                )
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "BottomSheet Unduh Laporan - Light",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_NO
+)
+@Composable
+private fun ExportReportSheetLightPreview() {
+    AktivFitTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            ExportReportSheetContent(
+                selectedPeriod = ReportPeriod.MONTHLY,
+                selectedFormat = ReportFormat.PDF,
+                previewSummary = PeriodMetricsSummary(
+                    totalSessions = 11,
+                    totalCalories = 3480,
+                    totalDurationSeconds = 16_200L,
+                    totalDistanceMeters = 45_600.0,
+                    averageDurationSeconds = 1472L
+                ),
+                previewRangeLabel = "Desember 2026",
+                isExporting = false,
+                onSelectPeriod = {},
+                onSelectFormat = {},
+                onConfirmDownload = {},
+                modifier = Modifier.padding(top = 16.dp)
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "BottomSheet Unduh Laporan - Dark",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_YES
+)
+@Composable
+private fun ExportReportSheetDarkPreview() {
+    AktivFitTheme(darkTheme = true) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            ExportReportSheetContent(
+                selectedPeriod = ReportPeriod.YEARLY,
+                selectedFormat = ReportFormat.CSV,
+                previewSummary = PeriodMetricsSummary(
+                    totalSessions = 84,
+                    totalCalories = 26_920,
+                    totalDurationSeconds = 148_500L,
+                    totalDistanceMeters = 312_400.0,
+                    averageDurationSeconds = 1767L
+                ),
+                previewRangeLabel = "Tahun 2026 (Jan – Des 2026)",
+                isExporting = false,
+                onSelectPeriod = {},
+                onSelectFormat = {},
+                onConfirmDownload = {},
+                modifier = Modifier.padding(top = 16.dp)
             )
         }
     }
