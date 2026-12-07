@@ -8,7 +8,9 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import com.example.aktivfit.data.local.DataStoreThemePreferencesRepository
 import com.example.aktivfit.data.local.ThemePreferencesRepository
 import com.example.aktivfit.data.repository.MockDashboardRepository
+import com.example.aktivfit.data.step.DeviceStepCounterRepository
 import com.example.aktivfit.domain.repository.DashboardRepository
+import com.example.aktivfit.domain.repository.StepCounterRepository
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
 import com.google.gson.Gson
@@ -62,5 +64,17 @@ object AppModule {
         @ApplicationContext context: Context
     ): FusedLocationProviderClient {
         return LocationServices.getFusedLocationProviderClient(context)
+    }
+
+    @Provides
+    @Singleton
+    fun provideStepCounterRepository(
+        @ApplicationContext context: Context,
+        dataStore: DataStore<Preferences>
+    ): StepCounterRepository {
+        return DeviceStepCounterRepository(
+            context = context,
+            dataStore = dataStore
+        )
     }
 }

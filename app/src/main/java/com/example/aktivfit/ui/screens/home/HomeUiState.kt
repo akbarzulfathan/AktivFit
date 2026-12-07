@@ -22,7 +22,10 @@ sealed interface HomeUiState {
         val dailyStreak: Int = 0,
         val recentWorkouts: List<WorkoutSession> = emptyList(),
         val searchQuery: String = "",
-        val recommendedProducts: List<ShopProduct> = emptyList()
+        val recommendedProducts: List<ShopProduct> = emptyList(),
+        val todaySteps: Int = 0,
+        val isStepSensorAvailable: Boolean = true,
+        val isStepPermissionGranted: Boolean = true
     ) : HomeUiState
 
     @Immutable

@@ -240,6 +240,112 @@ class OcrWorkoutParserTest {
     }
 
     @Test
+    fun `parse Huawei Health screenshot without km unit resolves exact distance via hero metric and top standalone fallback`() {
+        val huaweiWithoutKm = """
+            21:18
+            7,54
+            Bersepeda di luar ruangan
+            20/11/2026, 21.07
+            Durasi
+            00:23.06
+            Kecepatan rata-rata
+            19,58 km/j
+            Total kalori
+            212 kkal
+            Rerata denyut jantung
+            143 bpm
+            Total ketinggian
+            4,3 m
+        """.trimIndent()
+
+        // Fallback 1: dengan heroNumericLine dari ML Kit
+        val draftWithHero = OcrWorkoutParser.parse(
+            rawText = huaweiWithoutKm,
+            heroNumericLine = "7,54"
+        )
+        assertEquals("Bersepeda", draftWithHero.sportName)
+        assertEquals(7540.0, draftWithHero.distanceMeters ?: 0.0, 0.5)
+        assertEquals(1386L, draftWithHero.durationSeconds)
+        assertEquals(212, draftWithHero.caloriesBurned)
+        assertEquals(143, draftWithHero.avgHeartRate)
+        assertEquals(4, draftWithHero.detectedMetricsCount)
+
+        // Fallback 2: tanpa heroNumericLine (mengandalkan deteksi baris atas standalone)
+        val draftWithoutHero = OcrWorkoutParser.parse(
+            rawText = huaweiWithoutKm,
+            heroNumericLine = null
+        )
+        assertEquals("Bersepeda", draftWithoutHero.sportName)
+        assertEquals(7540.0, draftWithoutHero.distanceMeters ?: 0.0, 0.5)
+        assertEquals(1386L, draftWithoutHero.durationSeconds)
+        assertEquals(212, draftWithoutHero.caloriesBurned)
+        assertEquals(143, draftWithoutHero.avgHeartRate)
+    }
+
+    @Test
+    fun `extractHeroNumericLine identifies large decimal distance when km unit is missing`() {
+        val linesWithoutKm = listOf(
+            SpatialTextLine(text = "21:18", left = 40, top = 20, right = 130, bottom = 52),
+            SpatialTextLine(text = "7,54", left = 40, top = 100, right = 230, bottom = 196),
+            SpatialTextLine(text = "Bersepeda di luar ruangan", left = 40, top = 220, right = 480, bottom = 256),
+            SpatialTextLine(text = "20/11/2026, 21.07", left = 40, top = 266, right = 310, bottom = 296),
+            SpatialTextLine(text = "Durasi", left = 40, top = 340, right = 160, bottom = 372),
+            SpatialTextLine(text = "00:23.06", left = 40, top = 384, right = 240, bottom = 426),
+            SpatialTextLine(text = "Kecepatan rata-rata", left = 40, top = 460, right = 340, bottom = 492),
+            SpatialTextLine(text = "19,58 km/j", left = 40, top = 504, right = 240, bottom = 540),
+            SpatialTextLine(text = "Total kalori", left = 40, top = 580, right = 240, bottom = 612),
+            SpatialTextLine(text = "212 kkal", left = 40, top = 624, right = 200, bottom = 660),
+            SpatialTextLine(text = "Rerata denyut jantung", left = 40, top = 700, right = 390, bottom = 732),
+            SpatialTextLine(text = "143 bpm", left = 40, top = 744, right = 200, bottom = 780),
+            SpatialTextLine(text = "Total ketinggian", left = 40, top = 820, right = 300, bottom = 852),
+            SpatialTextLine(text = "4,3 m", left = 40, top = 864, right = 140, bottom = 898)
+        )
+
+        val heroLine = MlKitOcrProcessor.extractHeroNumericLine(linesWithoutKm)
+        val reconstructed = MlKitOcrProcessor.reconstructSpatialText(linesWithoutKm)
+
+        assertEquals("7,54", heroLine)
+
+        val draft = OcrWorkoutParser.parse(reconstructed, heroNumericLine = heroLine)
+        assertEquals("Bersepeda", draft.sportName)
+        assertEquals(7540.0, draft.distanceMeters ?: 0.0, 0.5)
+        assertEquals(1386L, draft.durationSeconds)
+        assertEquals(212, draft.caloriesBurned)
+        assertEquals(143, draft.avgHeartRate)
+    }
+
+    @Test
+    fun `parse estimates distance from average speed multiplied by duration when distance text is missing`() {
+        val huaweiWithoutDistance = """
+            21:18
+            Bersepeda di luar ruangan
+            20/11/2026, 21.07
+            Durasi
+            00:23.06
+            Kecepatan rata-rata
+            19,58 km/j
+            Kecepatan maksimum
+            34,20 km/j
+            Total kalori
+            212 kkal
+            Rerata denyut jantung
+            143 bpm
+            Total ketinggian
+            4,3 m
+        """.trimIndent()
+
+        val draft = OcrWorkoutParser.parse(huaweiWithoutDistance)
+
+        // 19.58 km/j * (1386 / 3600) jam = 7.5383 km = 7538.3 meter
+        assertEquals("Bersepeda", draft.sportName)
+        assertEquals(1386L, draft.durationSeconds)
+        assertEquals(7538.3, draft.distanceMeters ?: 0.0, 2.0)
+        assertEquals(212, draft.caloriesBurned)
+        assertEquals(143, draft.avgHeartRate)
+        assertEquals(4, draft.detectedMetricsCount)
+    }
+
+    @Test
     fun `parse empty text returns clean fallback draft`() {
         val draft = OcrWorkoutParser.parse("   \n  ")
 

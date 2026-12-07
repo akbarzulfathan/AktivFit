@@ -23,7 +23,7 @@ import kotlin.math.min
 /**
  * Representasi Kotlin murni dari satu baris teks hasil OCR beserta kotak batas spasialnya.
  * Dipisahkan dari `android.graphics.Rect` dan `Text.Line` agar logika penyusunan spasial
- * dapat diuji langsung melalui unit test JVM.
+ * dan ekstraksi hero metric dapat diuji langsung melalui unit test JVM.
  */
 internal data class SpatialTextLine(
     val text: String,
@@ -37,11 +37,21 @@ internal data class SpatialTextLine(
 }
 
 /**
+ * Hasil lengkap pengenalan teks ML Kit yang menggabungkan teks terstruktur spasial
+ * serta kandidat angka utama (*hero metric*) berukuran font jauh lebih besar dari teks lain.
+ */
+data class OcrRecognitionOutput(
+    val reconstructedText: String,
+    val heroNumericLine: String? = null
+)
+
+/**
  * Mesin pengenal teks on-device berbasis Google ML Kit Text Recognition.
  * Menggunakan [InputImage.fromFilePath] agar orientasi EXIF foto kamera maupun galeri
  * otomatis disesuaikan sebelum diproses, lalu menyusun ulang teks berbasis posisi spasial
  * `boundingBox` agar pasangan angka besar + satuan kecil (`7,54` + `km`, `212` + `kkal`,
- * `143` + `bpm`) berada pada satu baris logis tanpa mencampur kolom kiri dan kanan.
+ * `143` + `bpm`) berada pada satu baris logis tanpa mencampur kolom kiri dan kanan,
+ * sekaligus mengekstrak kandidat angka utama (*hero metric*) jika satuan `km` terlalu kecil/redup.
  */
 @Singleton
 class MlKitOcrProcessor @Inject constructor(
@@ -52,32 +62,41 @@ class MlKitOcrProcessor @Inject constructor(
     }
 
     suspend fun recognizeFromFile(file: File): Result<String> {
-        return recognizeFromUri(Uri.fromFile(file))
+        return recognizeDetailedFromFile(file).map { it.reconstructedText }
     }
 
-    suspend fun recognizeFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            val inputImage = InputImage.fromFilePath(context, uri)
-            val recognizedText = processInputImage(inputImage)
-            Result.success(recognizedText)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            Result.failure(
-                Exception(
-                    e.localizedMessage?.ifBlank { null }
-                        ?: "Gagal memproses gambar dengan ML Kit OCR."
+    suspend fun recognizeFromUri(uri: Uri): Result<String> {
+        return recognizeDetailedFromUri(uri).map { it.reconstructedText }
+    }
+
+    suspend fun recognizeDetailedFromFile(file: File): Result<OcrRecognitionOutput> {
+        return recognizeDetailedFromUri(Uri.fromFile(file))
+    }
+
+    suspend fun recognizeDetailedFromUri(uri: Uri): Result<OcrRecognitionOutput> =
+        withContext(Dispatchers.IO) {
+            try {
+                val inputImage = InputImage.fromFilePath(context, uri)
+                val recognitionOutput = processInputImage(inputImage)
+                Result.success(recognitionOutput)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(
+                    Exception(
+                        e.localizedMessage?.ifBlank { null }
+                            ?: "Gagal memproses gambar dengan ML Kit OCR."
+                    )
                 )
-            )
+            }
         }
-    }
 
-    private suspend fun processInputImage(inputImage: InputImage): String =
+    private suspend fun processInputImage(inputImage: InputImage): OcrRecognitionOutput =
         suspendCancellableCoroutine { continuation ->
             recognizer.process(inputImage)
                 .addOnSuccessListener { visionText ->
                     if (continuation.isActive) {
-                        continuation.resume(extractSpatiallyOrderedText(visionText))
+                        continuation.resume(extractSpatiallyOrderedOutput(visionText))
                     }
                 }
                 .addOnFailureListener { exception ->
@@ -92,7 +111,7 @@ class MlKitOcrProcessor @Inject constructor(
                 }
         }
 
-    private fun extractSpatiallyOrderedText(visionText: Text): String {
+    private fun extractSpatiallyOrderedOutput(visionText: Text): OcrRecognitionOutput {
         val spatialLines = visionText.textBlocks
             .asSequence()
             .flatMap { it.lines.asSequence() }
@@ -111,12 +130,30 @@ class MlKitOcrProcessor @Inject constructor(
             .toList()
 
         if (spatialLines.isEmpty()) {
-            return visionText.text
+            return OcrRecognitionOutput(
+                reconstructedText = visionText.text,
+                heroNumericLine = null
+            )
         }
-        return reconstructSpatialText(spatialLines).ifBlank { visionText.text }
+
+        val reconstructedText = reconstructSpatialText(spatialLines).ifBlank { visionText.text }
+        val heroNumericLine = extractHeroNumericLine(spatialLines)
+        return OcrRecognitionOutput(
+            reconstructedText = reconstructedText,
+            heroNumericLine = heroNumericLine
+        )
     }
 
     internal companion object {
+        private const val HERO_HEIGHT_MULTIPLIER = 1.5f
+        private val HERO_DECIMAL_LINE_REGEX = Regex(
+            """^\s*(\d{1,3}[.,]\d{1,2})(?:\s*(?:km|kilometer|kilometers))?\s*$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val HERO_DISALLOWED_TOKEN_REGEX = Regex(
+            """(?i)(?::|/|km\s*/|kmh|kph|mph|kcal|kkal|cal|kal|bpm|ketinggian|elevasi|elevation|kecepatan|speed|pace|durasi|duration|waktu|time|%)"""
+        )
+
         private data class SpatialSegment(
             val text: String,
             val left: Int,
@@ -135,6 +172,48 @@ class MlKitOcrProcessor @Inject constructor(
         ) {
             val height: Int get() = (bottom - top).coerceAtLeast(1)
             val centerY: Float get() = (top + bottom) / 2f
+        }
+
+        /**
+         * Mengidentifikasi kandidat baris angka utama (*hero metric*) yang memiliki tinggi
+         * `boundingBox.height()` jauh lebih besar dari mayoritas baris teks (>= 1.5x median)
+         * dan berisi angka desimal jarak yang valid (mis. `7,54` di kiri atas Huawei Health
+         * ketika satuan `km` kecil di sebelahnya gagal terbaca oleh ML Kit).
+         */
+        internal fun extractHeroNumericLine(lines: List<SpatialTextLine>): String? {
+            val validLines = lines
+                .map { it.copy(text = it.text.trim()) }
+                .filter { it.text.isNotEmpty() }
+            if (validLines.size < 2) return null
+
+            val sortedHeights = validLines.map { it.height }.sorted()
+            val mid = sortedHeights.size / 2
+            val medianHeight = if (sortedHeights.size % 2 == 1) {
+                sortedHeights[mid].toFloat()
+            } else {
+                (sortedHeights[mid - 1] + sortedHeights[mid]) / 2f
+            }
+            val minHeroHeight = medianHeight * HERO_HEIGHT_MULTIPLIER
+
+            val bestCandidate = validLines
+                .asSequence()
+                .filter { line -> line.height >= minHeroHeight }
+                .filter { line -> !HERO_DISALLOWED_TOKEN_REGEX.containsMatchIn(line.text) }
+                .mapNotNull { line ->
+                    val match = HERO_DECIMAL_LINE_REGEX.matchEntire(line.text) ?: return@mapNotNull null
+                    val numeric = match.groupValues[1].replace(',', '.').toDoubleOrNull()
+                        ?: return@mapNotNull null
+                    if (numeric !in 0.1..250.0) return@mapNotNull null
+                    line
+                }
+                .sortedWith(
+                    compareByDescending<SpatialTextLine> { it.height }
+                        .thenBy { it.top }
+                        .thenBy { it.left }
+                )
+                .firstOrNull()
+
+            return bestCandidate?.text
         }
 
         /**

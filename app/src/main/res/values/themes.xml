@@ -2,4 +2,10 @@
 <resources>
 
     <style name="Theme.AktivFit" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <style name="Theme.AktivFit.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#F8FAFC</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_aktivfit</item>
+        <item name="postSplashScreenTheme">@style/Theme.AktivFit</item>
+    </style>
 </resources>

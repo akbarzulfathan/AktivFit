@@ -102,6 +102,17 @@ object OcrWorkoutParser {
     )
 
     private val STANDALONE_NUMBER_REGEX = Regex("""(?<!\d)(\d{1,5}(?:[.,]\d{1,3})?)(?!\d)""")
+    private val STANDALONE_DECIMAL_LINE_REGEX = Regex("""^\s*(\d{1,3})([.,])(\d{1,2})\s*$""")
+    private val SPEED_KMH_VALUE_REGEX = Regex(
+        """(?i)(?<!\d)(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:km\s*/\s*(?:j|h|jam|hr)|kmh|kph)\b"""
+    )
+    private val MAX_SPEED_KEYWORD_REGEX = Regex(
+        """(?i)\b(maksimum|maks\.?|max\.?|maximum|top|peak|puncak)\b"""
+    )
+
+    private const val MIN_FALLBACK_DISTANCE_KM = 0.1
+    private const val MAX_FALLBACK_DISTANCE_KM = 250.0
+    private const val TOP_LINES_FALLBACK_LIMIT = 4
 
     private data class ScoredMetric(
         val priority: Int,
@@ -109,7 +120,16 @@ object OcrWorkoutParser {
         val value: Int
     )
 
-    fun parse(rawText: String): OcrWorkoutDraft {
+    private data class ScoredDoubleMetric(
+        val priority: Int,
+        val order: Int,
+        val value: Double
+    )
+
+    fun parse(
+        rawText: String,
+        heroNumericLine: String? = null
+    ): OcrWorkoutDraft {
         val cleanedRaw = rawText.trim()
         if (cleanedRaw.isBlank()) {
             return OcrWorkoutDraft(
@@ -131,7 +151,12 @@ object OcrWorkoutParser {
         val detectedSport = detectSportName(normalizedText)
         val explicitPaceSec = parsePaceSecPerKm(lines, normalizedText)
         val durationSeconds = parseDurationSeconds(lines, normalizedText)
-        val distanceMeters = parseDistanceMeters(lines, normalizedText)
+        val distanceMeters = parseDistanceMeters(
+            lines = lines,
+            fullText = normalizedText,
+            heroNumericLine = heroNumericLine,
+            durationSeconds = durationSeconds
+        )
         val caloriesBurned = parseCalories(lines)
         val avgHeartRate = parseHeartRate(lines)
 
@@ -323,7 +348,12 @@ object OcrWorkoutParser {
         return DATE_TOKEN_REGEX.containsMatchIn(line) || DATE_WITH_TIME_REGEX.containsMatchIn(line)
     }
 
-    private fun parseDistanceMeters(lines: List<String>, fullText: String): Double? {
+    private fun parseDistanceMeters(
+        lines: List<String>,
+        fullText: String,
+        heroNumericLine: String?,
+        durationSeconds: Long?
+    ): Double? {
         // 1. Pola eksplisit km sebaris maupun lintas 1 baris ("7,54 km", "7,54\nkm")
         //    Wajib mengecualikan kecepatan ("km/j", "km/h", "kmh") dan pace ("/km")
         DISTANCE_KM_REGEX.findAll(fullText).forEach { match ->
@@ -392,7 +422,150 @@ object OcrWorkoutParser {
             }
         }
 
+        // Fallback 1: Kandidat angka utama (Hero Metric) dari ML Kit saat satuan "km" terlewat
+        parseHeroDistanceKm(heroNumericLine)?.let { km ->
+            return km * 1000.0
+        }
+
+        // Fallback 2: Angka desimal standalone di 4 baris teratas (prioritas format koma seperti "7,54")
+        parseTopLinesStandaloneDistanceKm(lines)?.let { km ->
+            return km * 1000.0
+        }
+
+        // Fallback 3: Estimasi otomatis Kecepatan rata-rata (km/j atau km/h) × Durasi
+        estimateDistanceKmFromSpeedAndDuration(lines, durationSeconds)?.let { km ->
+            return km * 1000.0
+        }
+
         return null
+    }
+
+    private fun parseHeroDistanceKm(heroNumericLine: String?): Double? {
+        val candidate = heroNumericLine?.trim().orEmpty()
+        if (candidate.isEmpty()) return null
+        if (isDisallowedDistanceFallbackLine(candidate)) return null
+
+        val match = STANDALONE_DECIMAL_LINE_REGEX.matchEntire(candidate) ?: return null
+        val rawNumber = "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[3]}"
+        val km = parseFlexibleDecimal(rawNumber, allowThousandDot = false) ?: return null
+        return km.takeIf { it in MIN_FALLBACK_DISTANCE_KM..MAX_FALLBACK_DISTANCE_KM }
+    }
+
+    private fun parseTopLinesStandaloneDistanceKm(lines: List<String>): Double? {
+        val topLines = lines.take(TOP_LINES_FALLBACK_LIMIT)
+        val candidates = mutableListOf<ScoredDoubleMetric>()
+
+        for (i in topLines.indices) {
+            val line = topLines[i]
+            val prevLine = lines.getOrNull(i - 1).orEmpty()
+
+            if (isDisallowedDistanceFallbackLine(line)) continue
+            if (isNonDistanceMetricLabelLine(prevLine)) continue
+
+            val match = STANDALONE_DECIMAL_LINE_REGEX.matchEntire(line) ?: continue
+            val integerPart = match.groupValues[1]
+            val separator = match.groupValues[2]
+            val fractionPart = match.groupValues[3]
+
+            // Hindari salah tafsir jam 24-jam berformat titik di baris paling atas (mis. "09.41" / "21.07")
+            if (separator == "." && i == 0 && integerPart.length == 2 && fractionPart.length == 2) {
+                val hours = integerPart.toIntOrNull()
+                val minutes = fractionPart.toIntOrNull()
+                if (hours != null && hours in 0..23 && minutes != null && minutes in 0..59) {
+                    continue
+                }
+            }
+
+            val km = parseFlexibleDecimal("$integerPart$separator$fractionPart", allowThousandDot = false)
+                ?: continue
+            if (km !in MIN_FALLBACK_DISTANCE_KM..MAX_FALLBACK_DISTANCE_KM) continue
+
+            val priority = when {
+                separator == "," -> 1 // Prioritas tertinggi: format desimal koma Indonesia ("7,54")
+                fractionPart.length == 2 -> 2 // Desimal 2 digit bertitik ("7.54")
+                else -> 3
+            }
+            candidates.add(ScoredDoubleMetric(priority = priority, order = i, value = km))
+        }
+
+        return candidates
+            .minWithOrNull(compareBy<ScoredDoubleMetric> { it.priority }.thenBy { it.order })
+            ?.value
+    }
+
+    private fun estimateDistanceKmFromSpeedAndDuration(
+        lines: List<String>,
+        durationSeconds: Long?
+    ): Double? {
+        if (durationSeconds == null || durationSeconds <= 0L) return null
+
+        val speedCandidates = mutableListOf<ScoredDoubleMetric>()
+        var order = 0
+
+        for (i in lines.indices) {
+            val line = lines[i]
+            val prevLine = lines.getOrNull(i - 1).orEmpty()
+
+            val isMaxSpeedContext = MAX_SPEED_KEYWORD_REGEX.containsMatchIn(line) ||
+                (MAX_SPEED_KEYWORD_REGEX.containsMatchIn(prevLine) &&
+                    SPEED_LABEL_REGEX.containsMatchIn(prevLine))
+            if (isMaxSpeedContext) continue
+
+            val isAvgSpeedContext = AVG_HR_KEYWORD_REGEX.containsMatchIn(line) ||
+                (AVG_HR_KEYWORD_REGEX.containsMatchIn(prevLine) &&
+                    SPEED_LABEL_REGEX.containsMatchIn(prevLine))
+            val isSpeedLabelContext = SPEED_LABEL_REGEX.containsMatchIn(line) ||
+                SPEED_LABEL_REGEX.containsMatchIn(prevLine)
+
+            SPEED_KMH_VALUE_REGEX.findAll(line).forEach { match ->
+                val speedKmh = parseFlexibleDecimal(match.groupValues[1], allowThousandDot = false)
+                    ?: return@forEach
+                if (speedKmh !in 1.0..120.0) return@forEach
+                val priority = when {
+                    isAvgSpeedContext -> 1
+                    isSpeedLabelContext -> 2
+                    else -> 3
+                }
+                speedCandidates.add(
+                    ScoredDoubleMetric(
+                        priority = priority,
+                        order = order++,
+                        value = speedKmh
+                    )
+                )
+            }
+        }
+
+        val averageSpeedKmh = speedCandidates
+            .minWithOrNull(compareBy<ScoredDoubleMetric> { it.priority }.thenBy { it.order })
+            ?.value ?: return null
+
+        val estimatedKm = averageSpeedKmh * (durationSeconds.toDouble() / 3600.0)
+        return estimatedKm.takeIf { it in MIN_FALLBACK_DISTANCE_KM..MAX_FALLBACK_DISTANCE_KM }
+    }
+
+    private fun isDisallowedDistanceFallbackLine(line: String): Boolean {
+        return line.contains(':') ||
+            line.contains('/') ||
+            isDateOrTimestampLine(line) ||
+            CLOCK_AM_PM_REGEX.containsMatchIn(line) ||
+            isPaceOrSpeedLine(line) ||
+            ELEVATION_KEYWORD_REGEX.containsMatchIn(line) ||
+            CALORIES_LABEL_REGEX.containsMatchIn(line) ||
+            CALORIES_UNIT_REGEX.containsMatchIn(line) ||
+            HEART_RATE_LABEL_REGEX.containsMatchIn(line) ||
+            HR_BPM_REGEX.containsMatchIn(line) ||
+            DURATION_LABEL_REGEX.containsMatchIn(line)
+    }
+
+    private fun isNonDistanceMetricLabelLine(line: String): Boolean {
+        if (line.isBlank()) return false
+        return SPEED_LABEL_REGEX.containsMatchIn(line) ||
+            ELEVATION_KEYWORD_REGEX.containsMatchIn(line) ||
+            CALORIES_LABEL_REGEX.containsMatchIn(line) ||
+            HEART_RATE_LABEL_REGEX.containsMatchIn(line) ||
+            DURATION_LABEL_REGEX.containsMatchIn(line) ||
+            PACE_LABEL_REGEX.containsMatchIn(line)
     }
 
     private fun parseCalories(lines: List<String>): Int? {

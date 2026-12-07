@@ -65,14 +65,21 @@ class OcrScanViewModel @Inject constructor(
     }
 
     fun onPhotoCaptured(file: File) {
-        processImageUri(Uri.fromFile(file))
+        processOcrInput(previewUri = Uri.fromFile(file)) {
+            ocrProcessor.recognizeDetailedFromFile(file)
+        }
     }
 
     fun onGalleryImageSelected(uri: Uri) {
-        processImageUri(uri)
+        processOcrInput(previewUri = uri) {
+            ocrProcessor.recognizeDetailedFromUri(uri)
+        }
     }
 
-    private fun processImageUri(uri: Uri) {
+    private fun processOcrInput(
+        previewUri: Uri,
+        recognize: suspend () -> Result<com.example.aktivfit.data.ocr.OcrRecognitionOutput>
+    ) {
         if (_uiState.value.isProcessingOcr) return
 
         viewModelScope.launch {
@@ -85,12 +92,15 @@ class OcrScanViewModel @Inject constructor(
                 )
             }
             try {
-                val ocrResult = ocrProcessor.recognizeFromUri(uri)
-                ocrResult.onSuccess { rawText ->
+                val ocrResult = recognize()
+                ocrResult.onSuccess { output ->
                     val draft = withContext(Dispatchers.Default) {
-                        OcrWorkoutParser.parse(rawText)
+                        OcrWorkoutParser.parse(
+                            rawText = output.reconstructedText,
+                            heroNumericLine = output.heroNumericLine
+                        )
                     }
-                    applyDraftToReview(uri = uri, draft = draft)
+                    applyDraftToReview(uri = previewUri, draft = draft)
                 }.onFailure { throwable ->
                     _uiState.update {
                         it.copy(
