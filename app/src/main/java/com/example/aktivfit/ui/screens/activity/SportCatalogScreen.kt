@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.LocalFireDepartment
@@ -83,6 +84,7 @@ fun SportCatalogScreen(
     onOpenWarmUpAndCoaching: (sportCategory: String?) -> Unit,
     onStartWorkout: ((SportItem) -> Unit)? = null,
     onOpenOcrScan: () -> Unit = {},
+    onOpenHistoryAnalytics: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
     viewModel: SportCatalogViewModel = hiltViewModel()
@@ -101,6 +103,7 @@ fun SportCatalogScreen(
         onRetry = viewModel::observeSports,
         onOpenWarmUpBanner = { onOpenWarmUpAndCoaching(null) },
         onOpenOcrBanner = onOpenOcrScan,
+        onOpenHistoryBanner = onOpenHistoryAnalytics,
         onOpenSportWarmUp = { sport ->
             viewModel.onDismissDetail()
             onOpenWarmUpAndCoaching(sport.name)
@@ -137,6 +140,7 @@ fun SportCatalogScreenContent(
     onOpenSportWarmUp: (SportItem) -> Unit,
     onStartWorkout: (SportItem) -> Unit,
     onOpenOcrBanner: () -> Unit = {},
+    onOpenHistoryBanner: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier
 ) {
@@ -246,6 +250,13 @@ fun SportCatalogScreenContent(
                         span = { GridItemSpan(maxLineSpan) }
                     ) {
                         SmartOcrQuickBanner(onClick = onOpenOcrBanner)
+                    }
+
+                    item(
+                        key = "sport_history_banner",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        HistoryAnalyticsQuickBanner(onClick = onOpenHistoryBanner)
                     }
 
                     item(
@@ -365,6 +376,68 @@ fun SportCatalogScreenContent(
                 sport = selectedSport,
                 onViewWarmUp = { onOpenSportWarmUp(selectedSport) },
                 onStartWorkout = { onStartWorkout(selectedSport) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun HistoryAnalyticsQuickBanner(
+    onClick: () -> Unit
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(extendedColors.statusInfoContainer)
+                    .border(
+                        width = 1.dp,
+                        color = extendedColors.statusInfo.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(14.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BarChart,
+                    contentDescription = null,
+                    tint = extendedColors.statusInfo,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Riwayat & Analitik Olahraga",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = extendedColors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Lihat tren 7 hari, streak harian, distribusi & peta rute",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = extendedColors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                contentDescription = "Buka Riwayat & Analitik",
+                tint = extendedColors.accentTeal,
+                modifier = Modifier.size(16.dp)
             )
         }
     }

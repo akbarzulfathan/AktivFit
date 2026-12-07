@@ -2,8 +2,10 @@ package com.example.aktivfit.ui.screens.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.aktivfit.domain.analytics.AnalyticsPeriodFilter
+import com.example.aktivfit.domain.analytics.WorkoutAnalyticsCalculator
 import com.example.aktivfit.domain.repository.CatalogRepository
-import com.example.aktivfit.domain.repository.DashboardRepository
+import com.example.aktivfit.domain.repository.WorkoutRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,12 +17,12 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * ViewModel untuk layar Beranda (Dashboard) yang mengobservasi [DashboardRepository]
- * serta rekomendasi produk dari [CatalogRepository] dan mengekspos [HomeUiState] secara reaktif.
+ * ViewModel layar Beranda (Dashboard) yang mengobservasi data latihan nyata pengguna dari
+ * [WorkoutRepository] serta rekomendasi produk dari [CatalogRepository] secara reaktif.
  */
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    private val dashboardRepository: DashboardRepository,
+    private val workoutRepository: WorkoutRepository,
     private val catalogRepository: CatalogRepository
 ) : ViewModel() {
 
@@ -39,12 +41,32 @@ class HomeViewModel @Inject constructor(
         observeJob = viewModelScope.launch {
             _uiState.value = HomeUiState.Loading
             combine(
-                dashboardRepository.observeDashboardSummary(),
+                workoutRepository.observeWorkouts(),
                 catalogRepository.observeShopProducts().catch { emit(emptyList()) },
                 searchQueryFlow
-            ) { summary, products, query ->
+            ) { workouts, products, query ->
+                val nowMillis = System.currentTimeMillis()
+                val todaySummary = WorkoutAnalyticsCalculator.calculateTodaySummary(
+                    workouts = workouts,
+                    nowMillis = nowMillis
+                )
+                val weeklySummary = WorkoutAnalyticsCalculator.calculatePeriodSummary(
+                    workouts = workouts,
+                    period = AnalyticsPeriodFilter.LAST_7_DAYS,
+                    nowMillis = nowMillis
+                )
+                val dailyStreak = WorkoutAnalyticsCalculator.calculateDailyStreak(
+                    workouts = workouts,
+                    nowMillis = nowMillis
+                )
+                val recentWorkouts = workouts.take(MAX_RECENT_WORKOUTS)
+
                 HomeUiState.Success(
-                    summary = summary,
+                    todaySummary = todaySummary,
+                    weeklySummary = weeklySummary,
+                    totalAllTimeSessions = workouts.size,
+                    dailyStreak = dailyStreak,
+                    recentWorkouts = recentWorkouts,
                     searchQuery = query,
                     recommendedProducts = products.take(MAX_RECOMMENDED_PRODUCTS)
                 ) as HomeUiState
@@ -63,26 +85,19 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private companion object {
-        const val MAX_RECOMMENDED_PRODUCTS = 6
-    }
-
     fun onSearchQueryChange(query: String) {
         searchQueryFlow.value = query
     }
 
     fun onRetry() {
-        observeJob?.cancel()
-        observeJob = viewModelScope.launch {
-            _uiState.value = HomeUiState.Loading
-            runCatching { dashboardRepository.refreshDashboard() }
-                .onSuccess { observeDashboard() }
-                .onFailure { throwable ->
-                    _uiState.value = HomeUiState.Error(
-                        message = throwable.message
-                            ?: "Gagal menyegarkan data kebugaran harian."
-                    )
-                }
+        viewModelScope.launch {
+            runCatching { workoutRepository.syncPendingWorkouts() }
+            observeDashboard()
         }
+    }
+
+    private companion object {
+        const val MAX_RECENT_WORKOUTS = 3
+        const val MAX_RECOMMENDED_PRODUCTS = 6
     }
 }

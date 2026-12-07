@@ -8,6 +8,7 @@ import com.example.aktivfit.domain.model.WorkoutSession
 import com.example.aktivfit.domain.model.WorkoutSource
 import com.example.aktivfit.domain.repository.WorkoutRepository
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -15,24 +16,31 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.util.Collections
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Implementasi [WorkoutRepository] offline-first:
- * - Room (`workouts`) adalah sumber kebenaran lokal sehingga penyimpanan langsung berhasil
- *   meskipun perangkat sedang offline.
- * - Setiap sesi latihan baru segera disinkronkan ke koleksi Firestore `workouts` dengan field
- *   `userId` dari pengguna aktif.
+ * - Room (`workouts`) adalah sumber kebenaran lokal sehingga penyimpanan dan penghapusan
+ *   langsung berhasil meskipun perangkat sedang offline.
+ * - Mengamati status autentikasi Firebase secara reaktif sehingga seluruh sumber latihan
+ *   (`GPS_TRACKING`, `INDOOR_TIMER`, `OCR_SCAN`, `MANUAL`) selalu terisolasi dan real-time
+ *   untuk `userId` pengguna aktif.
  * - Query Firestore hanya menggunakan `.whereEqualTo("userId", uid)` tanpa `.orderBy(...)` agar
  *   tidak memicu kebutuhan composite index; pengurutan terbaru dilakukan di Room [WorkoutDao].
  */
@@ -47,22 +55,38 @@ class OfflineFirstWorkoutRepository @Inject constructor(
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncLock = Any()
     private val routeListType = object : TypeToken<List<RoutePoint>>() {}.type
+    private val pendingDeletedIds: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf())
 
     private var activeSyncedUserId: String? = null
     private var snapshotRegistration: ListenerRegistration? = null
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeWorkouts(): Flow<List<WorkoutSession>> {
-        val currentUid = firebaseAuth.currentUser?.uid.orEmpty()
-        val sourceFlow = if (currentUid.isNotBlank()) {
-            workoutDao.observeWorkoutsByUser(currentUid)
-                .onStart { ensureRemoteSync(currentUid) }
-        } else {
-            workoutDao.observeAllWorkouts()
-        }
-
-        return sourceFlow
-            .map { entities -> entities.map { it.toDomain() } }
+        return observeActiveUserId()
             .distinctUntilChanged()
+            .flatMapLatest { uid ->
+                if (uid.isBlank()) {
+                    stopRemoteSync()
+                    flowOf(emptyList())
+                } else {
+                    workoutDao.observeWorkoutsByUser(uid)
+                        .onStart { ensureRemoteSync(uid) }
+                        .map { entities -> entities.map { it.toDomain() } }
+                }
+            }
+            .distinctUntilChanged()
+    }
+
+    private fun observeActiveUserId(): Flow<String> = callbackFlow {
+        trySend(firebaseAuth.currentUser?.uid.orEmpty())
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            trySend(auth.currentUser?.uid.orEmpty())
+        }
+        firebaseAuth.addAuthStateListener(listener)
+        awaitClose {
+            firebaseAuth.removeAuthStateListener(listener)
+        }
     }
 
     override suspend fun saveWorkout(session: WorkoutSession): Result<WorkoutSession> =
@@ -75,6 +99,8 @@ class OfflineFirstWorkoutRepository @Inject constructor(
                     ?: session.userId
                 val resolvedStartedAt = if (session.startedAt > 0L) session.startedAt else now
                 val resolvedFinishedAt = if (session.finishedAt > 0L) session.finishedAt else now
+
+                pendingDeletedIds.remove(resolvedId)
 
                 val localSession = session.copy(
                     id = resolvedId,
@@ -105,13 +131,26 @@ class OfflineFirstWorkoutRepository @Inject constructor(
     override suspend fun deleteWorkout(workoutId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                workoutDao.deleteById(workoutId)
+                val cleanId = workoutId.trim()
+                if (cleanId.isBlank()) return@runCatching
+
+                // Tandai agar snapshot Firestore yang sedang berjalan tidak mengembalikan data yang baru dihapus
+                pendingDeletedIds.add(cleanId)
+
+                // Hapus instan dari Room terlebih dahulu (offline-first)
+                workoutDao.deleteById(cleanId)
+
+                // Hapus dokumen dari koleksi Firestore `workouts` dalam runCatching agar tetap aman saat offline
                 if (firebaseAuth.currentUser != null) {
-                    runCatching {
+                    val deletedRemotely = runCatching {
                         firestore.collection(COLLECTION_WORKOUTS)
-                            .document(workoutId)
+                            .document(cleanId)
                             .delete()
                             .await()
+                        true
+                    }.getOrDefault(false)
+                    if (deletedRemotely) {
+                        pendingDeletedIds.remove(cleanId)
                     }
                 }
                 Unit
@@ -126,6 +165,7 @@ class OfflineFirstWorkoutRepository @Inject constructor(
             val pending = workoutDao.getUnsyncedWorkouts(uid)
             var syncedCount = 0
             for (entity in pending) {
+                if (entity.id in pendingDeletedIds) continue
                 val session = entity.toDomain()
                 val ok = runCatching {
                     uploadWorkoutToFirestore(session)
@@ -135,6 +175,14 @@ class OfflineFirstWorkoutRepository @Inject constructor(
                 if (ok) syncedCount++
             }
             syncedCount
+        }
+    }
+
+    private fun stopRemoteSync() {
+        synchronized(syncLock) {
+            snapshotRegistration?.remove()
+            snapshotRegistration = null
+            activeSyncedUserId = null
         }
     }
 
@@ -153,16 +201,32 @@ class OfflineFirstWorkoutRepository @Inject constructor(
                             .mapNotNull { it.toWorkoutSession() }
                             .filter { it.id.isNotBlank() && it.sportName.isNotBlank() }
 
-                        if (remoteSessions.isNotEmpty()) {
-                            syncScope.launch {
-                                runCatching {
-                                    val unsyncedLocalIds = workoutDao.getUnsyncedWorkoutIds(uid).toSet()
-                                    val toUpsert = remoteSessions
-                                        .filterNot { it.id in unsyncedLocalIds }
-                                        .map { it.copy(isSyncedToCloud = true).toEntity() }
-                                    if (toUpsert.isNotEmpty()) {
-                                        workoutDao.upsertAll(toUpsert)
+                        val removedIds = snapshot.documentChanges
+                            .filter { it.type == DocumentChange.Type.REMOVED }
+                            .mapNotNull { change ->
+                                change.document.getString("id")?.ifBlank { change.document.id }
+                                    ?: change.document.id
+                            }
+
+                        syncScope.launch {
+                            runCatching {
+                                val unsyncedLocalIds = workoutDao.getUnsyncedWorkoutIds(uid).toSet()
+                                val deletedSnapshot = synchronized(pendingDeletedIds) {
+                                    pendingDeletedIds.toSet()
+                                }
+
+                                removedIds
+                                    .filterNot { it in unsyncedLocalIds }
+                                    .forEach { removedId ->
+                                        workoutDao.deleteById(removedId)
+                                        pendingDeletedIds.remove(removedId)
                                     }
+
+                                val toUpsert = remoteSessions
+                                    .filterNot { it.id in unsyncedLocalIds || it.id in deletedSnapshot }
+                                    .map { it.copy(isSyncedToCloud = true).toEntity() }
+                                if (toUpsert.isNotEmpty()) {
+                                    workoutDao.upsertAll(toUpsert)
                                 }
                             }
                         }

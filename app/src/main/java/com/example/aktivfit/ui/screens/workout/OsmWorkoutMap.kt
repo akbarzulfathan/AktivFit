@@ -58,6 +58,7 @@ import com.example.aktivfit.ui.theme.AktivFitTheme
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
@@ -371,6 +372,7 @@ private fun createConfiguredMapView(
         setUseDataConnection(true)
         setTileSource(AktivFitOsmStandardTileSource)
         setMultiTouchControls(true)
+        zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
         isTilesScaledToDpi = true
         minZoomLevel = 4.0
         maxZoomLevel = 19.0

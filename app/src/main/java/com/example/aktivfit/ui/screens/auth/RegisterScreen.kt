@@ -46,7 +46,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -62,13 +61,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.aktivfit.data.auth.GoogleSignInHelper
-import com.example.aktivfit.data.auth.GoogleSignInResult
-import com.example.aktivfit.data.auth.findActivity
 import com.example.aktivfit.ui.components.GlassCard
 import com.example.aktivfit.ui.theme.AktivFitTheme
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 @Composable
 fun RegisterScreen(
@@ -78,7 +72,6 @@ fun RegisterScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.errorMessage, uiState.errorNonce) {
@@ -100,42 +93,7 @@ fun RegisterScreen(
         onToggleConfirmPasswordVisibility = viewModel::onToggleConfirmPasswordVisibility,
         onRegisterClick = viewModel::onRegisterSubmit,
         onGoogleSignInClick = {
-            if (!uiState.isBusy) {
-                val activity = context.findActivity()
-                if (activity == null) {
-                    viewModel.onGoogleSignInResult(
-                        GoogleSignInResult.Error(
-                            "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
-                        )
-                    )
-                    return@RegisterScreenContent
-                }
-                viewModel.onGoogleSignInStarted()
-                coroutineScope.launch {
-                    var delivered = false
-                    try {
-                        val result = GoogleSignInHelper.requestGoogleIdToken(activity)
-                        delivered = true
-                        viewModel.onGoogleSignInResult(result)
-                    } catch (ce: CancellationException) {
-                        if (!delivered) {
-                            viewModel.onGoogleSignInAborted("Login dibatalkan")
-                        }
-                        throw ce
-                    } catch (_: Exception) {
-                        delivered = true
-                        viewModel.onGoogleSignInResult(
-                            GoogleSignInResult.Error(
-                                "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
-                            )
-                        )
-                    } finally {
-                        if (!delivered) {
-                            viewModel.onGoogleSignInAborted()
-                        }
-                    }
-                }
-            }
+            viewModel.onGoogleSignInClick(context)
         },
         onNavigateToLogin = onNavigateToLogin,
         modifier = modifier

@@ -1,8 +1,10 @@
 package com.example.aktivfit.data.repository
 
 import android.content.Context
+import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
+import com.example.aktivfit.data.auth.GoogleSignInHelper
 import com.example.aktivfit.domain.model.UserProfile
 import com.example.aktivfit.domain.model.UserRole
 import com.example.aktivfit.domain.repository.AuthRepository
@@ -168,22 +170,34 @@ class FirebaseAuthRepository @Inject constructor(
                     val user = authResult.user
                         ?: return@withTimeout Result.failure(
                             IllegalStateException(
-                                "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                                "Login Google gagal: akun Firebase kosong (NullFirebaseUser)."
                             )
                         )
+                    Log.d(
+                        GoogleSignInHelper.LOG_TAG,
+                        "[5] FirebaseAuth OK (uid=${user.uid})"
+                    )
                     val profile = fetchOrCreateProfile(firebaseUser = user, overrideName = null)
+                    Log.d(
+                        GoogleSignInHelper.LOG_TAG,
+                        "[6] Firestore Profile OK (uid=${profile.uid}, role=${profile.role.name})"
+                    )
                     Result.success(profile)
                 }
-            } catch (_: TimeoutCancellationException) {
-                Result.failure(
-                    Exception(
-                        "Koneksi ke server Google/Firebase terlalu lama. Periksa jaringan dan coba lagi."
-                    )
-                )
+            } catch (e: TimeoutCancellationException) {
+                val message =
+                    "Koneksi ke server Google/Firebase terlalu lama (${e.javaClass.simpleName}). Periksa jaringan dan coba lagi."
+                Log.d(GoogleSignInHelper.LOG_TAG, "[7] Error: $message")
+                Result.failure(Exception(message))
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                Result.failure(Exception(mapGoogleAuthError(e)))
+                val mapped = mapGoogleAuthError(e)
+                Log.d(
+                    GoogleSignInHelper.LOG_TAG,
+                    "[7] Error: ${e.javaClass.simpleName} - ${e.message} -> $mapped"
+                )
+                Result.failure(Exception(mapped))
             }
         }
 
@@ -356,20 +370,27 @@ class FirebaseAuthRepository @Inject constructor(
 
     private fun mapGoogleAuthError(throwable: Throwable): String {
         if (throwable is FirebaseNetworkException) {
-            return "Koneksi internet bermasalah. Pastikan perangkat terhubung ke jaringan."
+            return "Koneksi internet bermasalah (FirebaseNetworkException). Pastikan perangkat terhubung ke jaringan."
         }
         if (throwable is FirebaseAuthException) {
+            val code = throwable.errorCode.ifBlank { throwable.javaClass.simpleName }
             return when (throwable.errorCode) {
-                "ERROR_USER_DISABLED" -> "Akun ini telah dinonaktifkan. Hubungi administrator."
-                "ERROR_TOO_MANY_REQUESTS" -> "Terlalu banyak percobaan. Silakan tunggu beberapa saat lagi."
-                "ERROR_OPERATION_NOT_ALLOWED",
-                "ERROR_INVALID_CREDENTIAL",
+                "ERROR_USER_DISABLED" ->
+                    "Akun ini telah dinonaktifkan ($code). Hubungi administrator."
+                "ERROR_TOO_MANY_REQUESTS" ->
+                    "Terlalu banyak percobaan ($code). Silakan tunggu beberapa saat lagi."
+                "ERROR_OPERATION_NOT_ALLOWED" ->
+                    "Login Google belum diaktifkan di Firebase Console ($code)."
+                "ERROR_INVALID_CREDENTIAL" ->
+                    "Token Google tidak valid atau SHA-1/Web Client ID tidak cocok ($code)."
                 "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
-                    "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
-                else -> "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+                    "Email sudah terdaftar dengan metode masuk berbeda ($code)."
+                else -> "Login Google gagal ($code)."
             }
         }
-        return "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
+        val shortDetail = throwable.message?.take(80).orEmpty()
+        val suffix = if (shortDetail.isNotBlank()) ": $shortDetail" else ""
+        return "Login Google gagal (${throwable.javaClass.simpleName}$suffix)."
     }
 
     private companion object {

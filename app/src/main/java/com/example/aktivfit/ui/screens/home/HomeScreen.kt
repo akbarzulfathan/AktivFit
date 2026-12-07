@@ -24,29 +24,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
+import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material.icons.rounded.Watch
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -66,20 +71,28 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import com.example.aktivfit.data.local.DefaultCatalogData
-import com.example.aktivfit.data.repository.MockDashboardRepository
-import com.example.aktivfit.domain.model.DashboardSummary
+import com.example.aktivfit.domain.analytics.PeriodMetricsSummary
+import com.example.aktivfit.domain.analytics.TodayWorkoutSummary
 import com.example.aktivfit.domain.model.ShopProduct
 import com.example.aktivfit.domain.model.UserProfile
+import com.example.aktivfit.domain.model.WorkoutSession
+import com.example.aktivfit.domain.model.WorkoutSource
 import com.example.aktivfit.ui.components.DailyTargetProgressRing
 import com.example.aktivfit.ui.components.GlassCard
-import com.example.aktivfit.ui.components.HeartRateCurveChart
-import com.example.aktivfit.ui.components.HeartRatePoint
 import com.example.aktivfit.ui.components.MetricAccentTone
 import com.example.aktivfit.ui.components.MetricStatCard
+import com.example.aktivfit.ui.screens.analytics.WorkoutHistoryItemCard
+import com.example.aktivfit.ui.screens.analytics.previewSampleGpsWorkout
 import com.example.aktivfit.ui.theme.AktivFitNumericStyles
 import com.example.aktivfit.ui.theme.AktivFitTheme
 import com.example.aktivfit.ui.utils.CustomTabHelper
+import com.example.aktivfit.ui.utils.formatCompactDuration
+import com.example.aktivfit.ui.utils.formatDistanceKm
+import com.example.aktivfit.ui.utils.formatIndonesianInt
 import com.example.aktivfit.ui.utils.formatRupiah
+import kotlin.math.roundToInt
+
+private const val DEFAULT_DAILY_CALORIE_GOAL = 500
 
 @Composable
 fun HomeScreen(
@@ -88,6 +101,11 @@ fun HomeScreen(
     onProfileClick: () -> Unit,
     onOpenShopTab: () -> Unit = {},
     onOpenOcrScan: () -> Unit = {},
+    onOpenHistoryAnalytics: () -> Unit = {},
+    onOpenActivityTab: () -> Unit = {},
+    onWorkoutClick: (String) -> Unit = {},
+    deletedFeedbackMessage: String? = null,
+    onConsumeDeletedFeedback: () -> Unit = {},
     userProfile: UserProfile? = null,
     onOpenAdminDashboard: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -95,17 +113,31 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val toolbarColor = MaterialTheme.colorScheme.surface.toArgb()
 
+    LaunchedEffect(deletedFeedbackMessage) {
+        val message = deletedFeedbackMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
+            onConsumeDeletedFeedback()
+        }
+    }
+
     HomeScreenContent(
         uiState = uiState,
+        snackbarHostState = snackbarHostState,
         isDarkTheme = isDarkTheme,
         onSearchQueryChange = viewModel::onSearchQueryChange,
         onToggleTheme = onToggleTheme,
         onProfileClick = onProfileClick,
         onOpenShopTab = onOpenShopTab,
         onOpenOcrScan = onOpenOcrScan,
+        onOpenHistoryAnalytics = onOpenHistoryAnalytics,
+        onOpenActivityTab = onOpenActivityTab,
+        onWorkoutClick = onWorkoutClick,
         onProductClick = { product ->
             CustomTabHelper.openUrl(
                 context = context,
@@ -125,6 +157,7 @@ fun HomeScreen(
 @Composable
 fun HomeScreenContent(
     uiState: HomeUiState,
+    snackbarHostState: SnackbarHostState,
     isDarkTheme: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onToggleTheme: () -> Unit,
@@ -132,6 +165,9 @@ fun HomeScreenContent(
     onRetry: () -> Unit,
     onOpenShopTab: () -> Unit = {},
     onOpenOcrScan: () -> Unit = {},
+    onOpenHistoryAnalytics: () -> Unit = {},
+    onOpenActivityTab: () -> Unit = {},
+    onWorkoutClick: (String) -> Unit = {},
     onProductClick: (ShopProduct) -> Unit = {},
     userProfile: UserProfile? = null,
     onOpenAdminDashboard: (() -> Unit)? = null,
@@ -141,217 +177,89 @@ fun HomeScreenContent(
 ) {
     val extendedColors = AktivFitTheme.colors
 
-    when (uiState) {
-        HomeUiState.Loading -> {
-            Column(
-                modifier = modifier
-                    .fillMaxSize()
-                    .padding(contentPadding),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                CircularProgressIndicator(color = extendedColors.accentTeal)
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Memuat ringkasan kebugaran...",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = extendedColors.textSecondary
-                )
-            }
-        }
-
-        is HomeUiState.Error -> {
-            Column(
-                modifier = modifier
-                    .fillMaxSize()
-                    .padding(contentPadding)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        when (uiState) {
+            HomeUiState.Loading -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(contentPadding),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = extendedColors.accentTeal)
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Tidak dapat memuat data",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = extendedColors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = uiState.message,
+                        text = "Memuat ringkasan kebugaran...",
                         style = MaterialTheme.typography.bodyMedium,
                         color = extendedColors.textSecondary
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        Text(text = "Coba Lagi")
-                    }
-                }
-            }
-        }
-
-        is HomeUiState.Success -> {
-            val summary = uiState.summary
-            val query = uiState.searchQuery.trim()
-            val heartRatePoints = remember(summary.heartRateHistory) {
-                summary.heartRateHistory.map { reading ->
-                    HeartRatePoint(label = reading.timeLabel, bpm = reading.bpm)
                 }
             }
 
-            val showStepsCard = query.isBlank() ||
-                "langkah target harian".contains(query, ignoreCase = true)
-            val showSleepCard = query.isBlank() ||
-                "kualitas tidur sleep ${summary.sleepStatusBadge}".contains(query, ignoreCase = true)
-            val showYogaCard = query.isBlank() ||
-                "durasi yoga mindfulness".contains(query, ignoreCase = true)
-            val showRecoveryCard = query.isBlank() ||
-                "skor pemulihan recovery ${summary.recoveryStatusBadge}".contains(query, ignoreCase = true)
-            val showHeartRateCard = query.isBlank() ||
-                "detak jantung bpm heart rate".contains(query, ignoreCase = true)
-
-            LazyColumn(
-                modifier = modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = contentPadding.calculateTopPadding() + 12.dp,
-                    bottom = contentPadding.calculateBottomPadding() + 24.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                item(key = "home_top_bar") {
-                    HomeTopBar(
-                        searchQuery = uiState.searchQuery,
-                        onSearchQueryChange = onSearchQueryChange,
-                        isDarkTheme = isDarkTheme,
-                        onToggleTheme = onToggleTheme,
-                        userInitials = userProfile?.initials ?: summary.userInitials,
-                        userPhotoUrl = userProfile?.photoUrl.orEmpty(),
-                        onProfileClick = onProfileClick
-                    )
-                }
-
-                item(key = "home_greeting_header") {
-                    GreetingAndDeviceHeader(
-                        summary = summary,
-                        overrideUserName = userProfile?.displayNameOrFallback
-                    )
-                }
-
-                if (userProfile?.isAdmin == true && onOpenAdminDashboard != null) {
-                    item(key = "home_admin_banner") {
-                        HomeAdminBanner(onClick = onOpenAdminDashboard)
-                    }
-                }
-
-                val showOcrQuickCard = query.isBlank() ||
-                    "scan ocr smartwatch treadmill alat pindai".contains(query, ignoreCase = true)
-                if (showOcrQuickCard) {
-                    item(key = "home_ocr_quick_card") {
-                        HomeOcrQuickScanCard(onClick = onOpenOcrScan)
-                    }
-                }
-
-                if (showStepsCard) {
-                    item(key = "home_daily_target_ring") {
-                        DailyTargetSection(
-                            currentSteps = summary.currentSteps,
-                            targetSteps = userProfile?.dailyStepTarget ?: summary.targetSteps,
-                            animateOnStart = animateProgressRing
-                        )
-                    }
-                }
-
-                val hasAnyWellnessMetric = showSleepCard || showYogaCard || showRecoveryCard || showHeartRateCard
-                if (hasAnyWellnessMetric) {
-                    item(key = "home_metrics_title") {
+            is HomeUiState.Error -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(contentPadding)
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Metrik Kebugaran Hari Ini",
+                            text = "Tidak dapat memuat data",
                             style = MaterialTheme.typography.titleMedium,
                             color = extendedColors.textPrimary
                         )
-                    }
-
-                    if (showSleepCard || showYogaCard) {
-                        item(key = "home_metrics_row_1") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (showSleepCard) {
-                                    MetricStatCard(
-                                        title = "Kualitas Tidur",
-                                        value = summary.sleepDurationText,
-                                        statusBadge = summary.sleepStatusBadge,
-                                        subtitle = summary.sleepSubtitle,
-                                        icon = Icons.Rounded.Bedtime,
-                                        accentTone = MetricAccentTone.SLEEP,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (showYogaCard) {
-                                    MetricStatCard(
-                                        title = "Durasi Yoga",
-                                        value = summary.yogaDurationText,
-                                        statusBadge = summary.yogaStatusBadge,
-                                        subtitle = summary.yogaSubtitle,
-                                        icon = Icons.Rounded.SelfImprovement,
-                                        accentTone = MetricAccentTone.TEAL,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (showRecoveryCard || showHeartRateCard) {
-                        item(key = "home_metrics_row_2") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (showRecoveryCard) {
-                                    MetricStatCard(
-                                        title = "Skor Pemulihan",
-                                        value = "${summary.recoveryScorePercent}%",
-                                        statusBadge = summary.recoveryStatusBadge,
-                                        subtitle = summary.recoverySubtitle,
-                                        icon = Icons.Rounded.Bolt,
-                                        accentTone = MetricAccentTone.POSITIVE,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (showHeartRateCard) {
-                                    MetricStatCard(
-                                        title = "Detak Jantung",
-                                        value = "${summary.currentHeartRateBpm} BPM",
-                                        statusBadge = summary.heartRateStatusBadge,
-                                        subtitle = summary.heartRateSubtitle,
-                                        icon = Icons.Rounded.Favorite,
-                                        accentTone = MetricAccentTone.ROSE,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (showHeartRateCard) {
-                        item(key = "home_heart_rate_chart") {
-                            HeartRateCurveChart(
-                                points = heartRatePoints,
-                                title = "Kurva Detak Jantung"
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = uiState.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = extendedColors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = onRetry,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
+                        ) {
+                            Text(text = "Coba Lagi")
                         }
                     }
                 }
+            }
 
+            is HomeUiState.Success -> {
+                val query = uiState.searchQuery.trim()
+                val dailyCalorieTarget = remember(userProfile?.dailyStepTarget) {
+                    val stepTarget = userProfile?.dailyStepTarget ?: 10_000
+                    ((stepTarget * 0.05).roundToInt()).coerceIn(300, 1500)
+                }
+
+                val showTargetRing = query.isBlank() ||
+                    "target kalori harian progress".contains(query, ignoreCase = true)
+                val showCaloriesCard = query.isBlank() ||
+                    "kalori terbakar kcal".contains(query, ignoreCase = true)
+                val showDurationCard = query.isBlank() ||
+                    "durasi waktu latihan".contains(query, ignoreCase = true)
+                val showDistanceCard = query.isBlank() ||
+                    "jarak tempuh km gps".contains(query, ignoreCase = true)
+                val showStreakCard = query.isBlank() ||
+                    "streak harian sesi konsisten".contains(query, ignoreCase = true)
+                val showRecentSection = query.isBlank() ||
+                    "aktivitas terakhir riwayat analitik".contains(query, ignoreCase = true) ||
+                    uiState.recentWorkouts.any {
+                        it.sportName.contains(query, ignoreCase = true)
+                    }
+                val showOcrQuickCard = query.isBlank() ||
+                    "scan ocr smartwatch treadmill alat pindai".contains(query, ignoreCase = true)
                 val showShopRecommendations = uiState.recommendedProducts.isNotEmpty() && (
                     query.isBlank() ||
                         "toko rekomendasi belanja perlengkapan".contains(query, ignoreCase = true) ||
@@ -360,35 +268,238 @@ fun HomeScreenContent(
                                 it.category.contains(query, ignoreCase = true)
                         }
                     )
+                val hasAnySummaryCard = showCaloriesCard || showDurationCard ||
+                    showDistanceCard || showStreakCard
 
-                if (showShopRecommendations) {
-                    item(key = "home_shop_recommendations") {
-                        HomeShopRecommendationStrip(
-                            products = uiState.recommendedProducts,
-                            onSeeAllClick = onOpenShopTab,
-                            onProductClick = onProductClick
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = contentPadding.calculateTopPadding() + 12.dp,
+                        bottom = contentPadding.calculateBottomPadding() + 24.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // 1. Header profil, search bar, toggle tema (dipertahankan)
+                    item(key = "home_top_bar") {
+                        HomeTopBar(
+                            searchQuery = uiState.searchQuery,
+                            onSearchQueryChange = onSearchQueryChange,
+                            isDarkTheme = isDarkTheme,
+                            onToggleTheme = onToggleTheme,
+                            userInitials = userProfile?.initials ?: "AF",
+                            userPhotoUrl = userProfile?.photoUrl.orEmpty(),
+                            onProfileClick = onProfileClick
                         )
                     }
-                }
 
-                if (!showStepsCard && !hasAnyWellnessMetric && !showShopRecommendations) {
-                    item(key = "home_search_empty") {
-                        GlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "Metrik tidak ditemukan",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = extendedColors.textPrimary
+                    // 2. Sapaan pengguna + chip streak nyata
+                    item(key = "home_greeting_header") {
+                        GreetingAndStreakHeader(
+                            userName = userProfile?.displayNameOrFallback ?: "Atlet AktivFit",
+                            dailyStreak = uiState.dailyStreak,
+                            todaySessions = uiState.todaySummary.sessionCount,
+                            onStreakChipClick = onOpenHistoryAnalytics
+                        )
+                    }
+
+                    // Banner Panel Admin khusus role Admin (dipertahankan)
+                    if (userProfile?.isAdmin == true && onOpenAdminDashboard != null) {
+                        item(key = "home_admin_banner") {
+                            HomeAdminBanner(onClick = onOpenAdminDashboard)
+                        }
+                    }
+
+                    // 3. Kartu akses cepat Smart OCR Scan (Sesi 7 — dipertahankan)
+                    if (showOcrQuickCard) {
+                        item(key = "home_ocr_quick_card") {
+                            HomeOcrQuickScanCard(onClick = onOpenOcrScan)
+                        }
+                    }
+
+                    // 4. Progress Ring Target Kalori Hari Ini (data asli)
+                    if (showTargetRing) {
+                        item(key = "home_daily_target_ring") {
+                            DailyCalorieTargetSection(
+                                todayCalories = uiState.todaySummary.totalCalories,
+                                targetCalories = dailyCalorieTarget,
+                                todaySessions = uiState.todaySummary.sessionCount,
+                                animateOnStart = animateProgressRing,
+                                onClick = onOpenHistoryAnalytics
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Coba kata kunci lain seperti \"Tidur\", \"Yoga\", \"Pemulihan\", atau \"Detak Jantung\".",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = extendedColors.textSecondary
+                        }
+                    }
+
+                    // 5. Kartu Ringkasan Data Asli Pengguna (ketuk -> HistoryAnalyticsScreen)
+                    if (hasAnySummaryCard) {
+                        item(key = "home_metrics_title") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Ringkasan Aktivitas Hari Ini",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = extendedColors.textPrimary
+                                )
+                                TextButton(
+                                    onClick = onOpenHistoryAnalytics,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "Analitik",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = extendedColors.accentTeal
+                                    )
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                        contentDescription = "Buka Analitik",
+                                        tint = extendedColors.accentTeal,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (showCaloriesCard || showDurationCard) {
+                            item(key = "home_metrics_row_1") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (showCaloriesCard) {
+                                        MetricStatCard(
+                                            title = "Kalori Terbakar",
+                                            value = "${formatIndonesianInt(uiState.todaySummary.totalCalories)} kcal",
+                                            statusBadge = "${uiState.todaySummary.sessionCount} sesi",
+                                            subtitle = "7 hari: ${formatIndonesianInt(uiState.weeklySummary.totalCalories)} kcal",
+                                            icon = Icons.Rounded.LocalFireDepartment,
+                                            accentTone = MetricAccentTone.WARNING,
+                                            onClick = onOpenHistoryAnalytics,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (showDurationCard) {
+                                        MetricStatCard(
+                                            title = "Durasi Latihan",
+                                            value = formatCompactDuration(uiState.todaySummary.totalDurationSeconds),
+                                            statusBadge = "Hari Ini",
+                                            subtitle = "7 hari: ${formatCompactDuration(uiState.weeklySummary.totalDurationSeconds)}",
+                                            icon = Icons.Rounded.Timer,
+                                            accentTone = MetricAccentTone.TEAL,
+                                            onClick = onOpenHistoryAnalytics,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showDistanceCard || showStreakCard) {
+                            item(key = "home_metrics_row_2") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (showDistanceCard) {
+                                        MetricStatCard(
+                                            title = "Jarak Tempuh",
+                                            value = "${formatDistanceKm(uiState.todaySummary.totalDistanceMeters)} km",
+                                            statusBadge = "Hari Ini",
+                                            subtitle = "7 hari: ${formatDistanceKm(uiState.weeklySummary.totalDistanceMeters)} km",
+                                            icon = Icons.Rounded.Route,
+                                            accentTone = MetricAccentTone.INFO,
+                                            onClick = onOpenHistoryAnalytics,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (showStreakCard) {
+                                        val streakBadge = when {
+                                            uiState.dailyStreak >= 7 -> "Luar Biasa"
+                                            uiState.dailyStreak >= 3 -> "Konsisten"
+                                            uiState.dailyStreak > 0 -> "Aktif"
+                                            else -> "Mulai Yuk"
+                                        }
+                                        MetricStatCard(
+                                            title = "Streak Harian",
+                                            value = "${uiState.dailyStreak} Hari",
+                                            statusBadge = streakBadge,
+                                            subtitle = "Total ${uiState.totalAllTimeSessions} sesi tercatat",
+                                            icon = Icons.Rounded.Whatshot,
+                                            accentTone = MetricAccentTone.POSITIVE,
+                                            onClick = onOpenHistoryAnalytics,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 6. Bagian "Aktivitas Terakhir" (2-3 sesi terbaru + tombol Lihat Semua)
+                    if (showRecentSection) {
+                        item(key = "home_recent_workouts") {
+                            HomeRecentWorkoutsSection(
+                                recentWorkouts = uiState.recentWorkouts,
+                                onSeeAllClick = onOpenHistoryAnalytics,
+                                onWorkoutClick = onWorkoutClick,
+                                onStartWorkoutClick = onOpenActivityTab
                             )
+                        }
+                    }
+
+                    // 7. Bilah Rekomendasi Toko (Sesi 4 — dipertahankan)
+                    if (showShopRecommendations) {
+                        item(key = "home_shop_recommendations") {
+                            HomeShopRecommendationStrip(
+                                products = uiState.recommendedProducts,
+                                onSeeAllClick = onOpenShopTab,
+                                onProductClick = onProductClick
+                            )
+                        }
+                    }
+
+                    if (!showTargetRing && !hasAnySummaryCard && !showRecentSection && !showShopRecommendations) {
+                        item(key = "home_search_empty") {
+                            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Metrik tidak ditemukan",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = extendedColors.textPrimary
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Coba kata kunci lain seperti \"Kalori\", \"Durasi\", \"Jarak\", \"Streak\", atau \"Aktivitas\".",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = extendedColors.textSecondary
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = contentPadding.calculateBottomPadding() + 12.dp
+                )
+        ) { snackbarData ->
+            Snackbar(
+                snackbarData = snackbarData,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = extendedColors.textPrimary,
+                actionColor = extendedColors.accentTeal,
+                shape = RoundedCornerShape(16.dp)
+            )
         }
     }
 }
@@ -438,7 +549,7 @@ private fun HomeTopBar(
             ) {
                 if (searchQuery.isEmpty()) {
                     Text(
-                        text = "Cari metrik kesehatan...",
+                        text = "Cari aktivitas atau metrik...",
                         style = MaterialTheme.typography.bodyMedium,
                         color = extendedColors.textSecondary,
                         maxLines = 1,
@@ -648,40 +759,49 @@ private fun HomeOcrQuickScanCard(
 }
 
 @Composable
-private fun GreetingAndDeviceHeader(
-    summary: DashboardSummary,
-    overrideUserName: String? = null
+private fun GreetingAndStreakHeader(
+    userName: String,
+    dailyStreak: Int,
+    todaySessions: Int,
+    onStreakChipClick: () -> Unit
 ) {
     val extendedColors = AktivFitTheme.colors
-    val greetingName = overrideUserName?.takeIf { it.isNotBlank() } ?: summary.userName
+    val subtitle = when {
+        todaySessions > 0 ->
+            "Hebat! Anda sudah menyelesaikan $todaySessions sesi olahraga hari ini."
+        dailyStreak > 0 ->
+            "Pertahankan streak $dailyStreak hari berturut-turut dengan sesi latihan hari ini!"
+        else ->
+            "Ayo mulai sesi olahraga pertamamu hari ini dan bangun konsistensi."
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
-            text = "Halo, $greetingName!",
+            text = "Halo, $userName!",
             style = MaterialTheme.typography.headlineLarge,
             color = extendedColors.textPrimary
         )
         Text(
-            text = summary.greetingSubtitle,
+            text = subtitle,
             style = MaterialTheme.typography.bodyMedium,
             color = extendedColors.textSecondary
         )
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Chip status koneksi smartwatch
-        val statusColor = if (summary.isSmartwatchConnected) {
+        val isStreakActive = dailyStreak > 0
+        val statusColor = if (isStreakActive) {
             extendedColors.statusPositive
         } else {
-            extendedColors.textSecondary
+            extendedColors.accentTeal
         }
-        val statusContainerColor = if (summary.isSmartwatchConnected) {
+        val statusContainerColor = if (isStreakActive) {
             extendedColors.statusPositiveContainer
         } else {
-            MaterialTheme.colorScheme.surfaceVariant
+            extendedColors.accentTealContainer
         }
 
         Row(
@@ -693,23 +813,23 @@ private fun GreetingAndDeviceHeader(
                     color = statusColor.copy(alpha = 0.25f),
                     shape = RoundedCornerShape(50)
                 )
+                .clickable(role = Role.Button, onClick = onStreakChipClick)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .background(color = statusColor, shape = CircleShape)
-            )
             Icon(
-                imageVector = Icons.Rounded.Watch,
+                imageVector = Icons.Rounded.Whatshot,
                 contentDescription = null,
                 tint = statusColor,
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                text = "${summary.smartwatchLabel} (${summary.smartwatchBatteryPercent}%)",
+                text = if (isStreakActive) {
+                    "Streak Aktif: $dailyStreak Hari Berturut-turut"
+                } else {
+                    "Lihat Riwayat & Analitik Olahraga"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = statusColor,
                 maxLines = 1,
@@ -720,26 +840,162 @@ private fun GreetingAndDeviceHeader(
 }
 
 @Composable
-private fun DailyTargetSection(
-    currentSteps: Int,
-    targetSteps: Int,
-    animateOnStart: Boolean
+private fun DailyCalorieTargetSection(
+    todayCalories: Int,
+    targetCalories: Int,
+    todaySessions: Int,
+    animateOnStart: Boolean,
+    onClick: () -> Unit
 ) {
+    val extendedColors = AktivFitTheme.colors
+
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(vertical = 22.dp, horizontal = 16.dp)
+        contentPadding = PaddingValues(vertical = 20.dp, horizontal = 16.dp),
+        onClick = onClick
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             DailyTargetProgressRing(
-                currentValue = currentSteps,
-                targetValue = targetSteps,
-                title = "Target Harian",
-                unitLabel = "langkah",
+                currentValue = todayCalories,
+                targetValue = targetCalories.coerceAtLeast(DEFAULT_DAILY_CALORIE_GOAL / 2),
+                title = "Target Kalori Hari Ini",
+                unitLabel = "kcal",
                 animateOnStart = animateOnStart
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = if (todaySessions > 0) {
+                    "$todaySessions sesi tercatat hari ini • Ketuk untuk lihat analitik"
+                } else {
+                    "Belum ada kalori tercatat hari ini • Ketuk untuk lihat analitik"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = extendedColors.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeRecentWorkoutsSection(
+    recentWorkouts: List<WorkoutSession>,
+    onSeeAllClick: () -> Unit,
+    onWorkoutClick: (String) -> Unit,
+    onStartWorkoutClick: () -> Unit
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Aktivitas Terakhir",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = extendedColors.textPrimary
+                )
+                Text(
+                    text = "Riwayat latihan terbaru milik Anda",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = extendedColors.textSecondary
+                )
+            }
+
+            TextButton(
+                onClick = onSeeAllClick,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Lihat Semua",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = extendedColors.accentTeal
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                    contentDescription = "Lihat semua riwayat latihan",
+                    tint = extendedColors.accentTeal,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+
+        if (recentWorkouts.isEmpty()) {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(extendedColors.accentTealContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.DirectionsRun,
+                            contentDescription = null,
+                            tint = extendedColors.accentTeal,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Belum ada sesi tercatat",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = extendedColors.textPrimary
+                        )
+                        Text(
+                            text = "Mulai olahraga atau pindai hasil smartwatch Anda.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = extendedColors.textSecondary
+                        )
+                    }
+                    Button(
+                        onClick = onStartWorkoutClick,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Mulai",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                recentWorkouts.forEach { session ->
+                    WorkoutHistoryItemCard(
+                        session = session,
+                        onClick = { onWorkoutClick(session.id) }
+                    )
+                }
+            }
         }
     }
 }
@@ -910,6 +1166,41 @@ private fun HomeProductImageFallback() {
     }
 }
 
+private fun previewHomeSuccessState(): HomeUiState.Success = HomeUiState.Success(
+    todaySummary = TodayWorkoutSummary(
+        sessionCount = 1,
+        totalCalories = 368,
+        totalDurationSeconds = 2145L,
+        totalDistanceMeters = 5420.0,
+        latestAvgHeartRate = 152
+    ),
+    weeklySummary = PeriodMetricsSummary(
+        totalSessions = 5,
+        totalCalories = 1840,
+        totalDurationSeconds = 11400L,
+        totalDistanceMeters = 19250.0,
+        averageDurationSeconds = 2280L
+    ),
+    totalAllTimeSessions = 14,
+    dailyStreak = 4,
+    recentWorkouts = listOf(
+        previewSampleGpsWorkout(),
+        WorkoutSession(
+            id = "home-preview-2",
+            userId = "preview-user",
+            sportName = "Badminton",
+            isOutdoor = false,
+            durationSeconds = 2700L,
+            caloriesBurned = 340,
+            source = WorkoutSource.INDOOR_TIMER,
+            startedAt = 1796425200000L,
+            finishedAt = 1796427900000L,
+            isSyncedToCloud = true
+        )
+    ),
+    recommendedProducts = DefaultCatalogData.shopProducts.take(4)
+)
+
 @Preview(
     name = "HomeScreen - Light",
     showBackground = true,
@@ -920,15 +1211,14 @@ private fun HomeScreenLightPreview() {
     AktivFitTheme(darkTheme = false) {
         Surface(color = MaterialTheme.colorScheme.background) {
             HomeScreenContent(
-                uiState = HomeUiState.Success(
-                    summary = MockDashboardRepository.defaultDashboardSummary(),
-                    recommendedProducts = DefaultCatalogData.shopProducts.take(4)
-                ),
+                uiState = previewHomeSuccessState(),
+                snackbarHostState = remember { SnackbarHostState() },
                 isDarkTheme = false,
                 onSearchQueryChange = {},
                 onToggleTheme = {},
                 onProfileClick = {},
                 onRetry = {},
+                userProfile = UserProfile(name = "Raka Pratama", dailyStepTarget = 10_000),
                 animateProgressRing = false
             )
         }
@@ -945,15 +1235,14 @@ private fun HomeScreenDarkPreview() {
     AktivFitTheme(darkTheme = true) {
         Surface(color = MaterialTheme.colorScheme.background) {
             HomeScreenContent(
-                uiState = HomeUiState.Success(
-                    summary = MockDashboardRepository.defaultDashboardSummary(),
-                    recommendedProducts = DefaultCatalogData.shopProducts.take(4)
-                ),
+                uiState = previewHomeSuccessState(),
+                snackbarHostState = remember { SnackbarHostState() },
                 isDarkTheme = true,
                 onSearchQueryChange = {},
                 onToggleTheme = {},
                 onProfileClick = {},
                 onRetry = {},
+                userProfile = UserProfile(name = "Raka Pratama", dailyStepTarget = 10_000),
                 animateProgressRing = false
             )
         }

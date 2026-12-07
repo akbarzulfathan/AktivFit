@@ -12,10 +12,18 @@ import androidx.compose.material.icons.rounded.SportsBasketball
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.SportsTennis
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.aktivfit.domain.model.WorkoutSource
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val indonesiaLocale = Locale("in", "ID")
+private val indonesianDateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd MMM yyyy • HH:mm", indonesiaLocale)
+private val indonesianTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm", indonesiaLocale)
 
 /**
  * Memformat nominal harga ke format Rupiah rapi, misalnya `Rp 450.000`.
@@ -24,6 +32,14 @@ fun formatRupiah(amount: Long): String {
     val numberFormat = NumberFormat.getNumberInstance(indonesiaLocale)
     val safeAmount = amount.coerceAtLeast(0L)
     return "Rp ${numberFormat.format(safeAmount)}"
+}
+
+/**
+ * Memformat angka bulat dengan pemisah ribuan format Indonesia, misalnya `1.250`.
+ */
+fun formatIndonesianInt(value: Int): String {
+    val numberFormat = NumberFormat.getIntegerInstance(indonesiaLocale)
+    return numberFormat.format(value.coerceAtLeast(0))
 }
 
 /**
@@ -45,6 +61,69 @@ fun formatElapsedTime(totalSeconds: Long): String {
     val minutes = (safe % 3600L) / 60L
     val seconds = safe % 60L
     return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+}
+
+/**
+ * Memformat durasi secara ringkas dalam Bahasa Indonesia, misalnya `1j 25m`, `45 mnt`, atau `30 dtk`.
+ */
+fun formatCompactDuration(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    if (safe == 0L) return "0 mnt"
+    val hours = safe / 3600L
+    val minutes = (safe % 3600L) / 60L
+    val seconds = safe % 60L
+    return when {
+        hours > 0L && minutes > 0L -> "${hours}j ${minutes}m"
+        hours > 0L -> "${hours}j"
+        minutes > 0L -> "$minutes mnt"
+        else -> "$seconds dtk"
+    }
+}
+
+/**
+ * Memformat timestamp epoch milidetik ke format Indonesia `dd MMM yyyy • HH:mm`.
+ */
+fun formatIndonesianDateTime(
+    epochMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): String {
+    if (epochMillis <= 0L) return "-"
+    return Instant.ofEpochMilli(epochMillis)
+        .atZone(zoneId)
+        .format(indonesianDateTimeFormatter)
+}
+
+/**
+ * Memformat timestamp epoch milidetik ke format jam `HH:mm`.
+ */
+fun formatIndonesianTime(
+    epochMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): String {
+    if (epochMillis <= 0L) return "-"
+    return Instant.ofEpochMilli(epochMillis)
+        .atZone(zoneId)
+        .format(indonesianTimeFormatter)
+}
+
+/**
+ * Label singkat badge sumber pencatatan latihan (`GPS`, `Indoor`, `OCR`, `Manual`).
+ */
+fun WorkoutSource.shortBadgeLabel(): String = when (this) {
+    WorkoutSource.GPS_TRACKING -> "GPS"
+    WorkoutSource.INDOOR_TIMER -> "Indoor"
+    WorkoutSource.OCR_SCAN -> "OCR"
+    WorkoutSource.MANUAL -> "Manual"
+}
+
+/**
+ * Label lengkap sumber pencatatan latihan dalam Bahasa Indonesia untuk tampilan detail.
+ */
+fun WorkoutSource.fullDisplayLabel(): String = when (this) {
+    WorkoutSource.GPS_TRACKING -> "Pelacakan GPS"
+    WorkoutSource.INDOOR_TIMER -> "Timer Indoor"
+    WorkoutSource.OCR_SCAN -> "Smart OCR Scan"
+    WorkoutSource.MANUAL -> "Input Manual"
 }
 
 /**

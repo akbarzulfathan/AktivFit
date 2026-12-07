@@ -1,10 +1,14 @@
 package com.example.aktivfit.data.repository
 
 import android.location.Location
+import android.util.Log
 import com.example.aktivfit.data.remote.OsrmApiService
 import com.example.aktivfit.data.remote.OverpassApiService
 import com.example.aktivfit.data.remote.OverpassElement
 import com.example.aktivfit.data.remote.OverpassResponse
+import com.example.aktivfit.data.remote.PhotonApiService
+import com.example.aktivfit.data.remote.PhotonFeature
+import com.example.aktivfit.data.remote.PhotonProperties
 import com.example.aktivfit.domain.model.RoutePoint
 import com.example.aktivfit.domain.model.SportVenue
 import com.example.aktivfit.domain.model.VenueCategory
@@ -14,7 +18,11 @@ import com.example.aktivfit.domain.repository.VenueRepository
 import com.example.aktivfit.domain.repository.VenueSearchResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -23,13 +31,16 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Implementasi [VenueRepository] berbasis ekosistem 100% gratis:
- * - Overpass API (server utama `overpass-api.de` + mirror cadangan `overpass.kumi.systems`)
- *   untuk mencari lapangan & fasilitas olahraga nyata di Indonesia tanpa data fiktif.
- * - OSRM Routing API untuk menghitung jalur, jarak, dan estimasi waktu tempuh.
+ * Implementasi [VenueRepository] berbasis ekosistem 100% gratis OpenStreetMap tanpa data fiktif:
+ * 1. Overpass API dengan 3 mirror andal (`overpass-api.de`, `overpass.private.coffee`,
+ *    `maps.mail.ru`) dan query cepat tanpa flag regex `,i`.
+ * 2. Fallback otomatis ke Photon API (`https://photon.komoot.io/api/`) untuk data nyata OSM
+ *    apabila seluruh mirror Overpass sedang sibuk/timeout/429.
+ * 3. OSRM Routing API untuk menghitung jalur, jarak, dan estimasi waktu tempuh.
  */
 class OsmVenueRepository(
     private val overpassApiService: OverpassApiService,
+    private val photonApiService: PhotonApiService,
     private val osrmApiService: OsrmApiService
 ) : VenueRepository {
 
@@ -47,29 +58,56 @@ class OsmVenueRepository(
             radiusMeters = safeRadius
         )
 
-        val response = executeOverpassWithMirrorFallback(query)
-            ?: return@withContext VenueSearchResult(
-                venues = emptyList(),
-                errorMessage = "Server OpenStreetMap sedang sibuk atau koneksi terbatas. Geser peta atau coba ketuk 'Telusuri area ini' kembali."
+        val overpassResponse = executeOverpassWithMirrorFallback(query)
+        if (overpassResponse != null) {
+            val mappedVenues = mapOverpassElementsToVenues(
+                elements = overpassResponse.elements.orEmpty(),
+                distanceOriginLat = distanceOriginLat,
+                distanceOriginLon = distanceOriginLon
             )
+            return@withContext if (mappedVenues.isNotEmpty()) {
+                VenueSearchResult(
+                    venues = mappedVenues,
+                    infoMessage = null,
+                    errorMessage = null
+                )
+            } else {
+                VenueSearchResult(
+                    venues = emptyList(),
+                    infoMessage = EMPTY_AREA_FRIENDLY_MESSAGE,
+                    errorMessage = null
+                )
+            }
+        }
 
-        val mappedVenues = mapOverpassElementsToVenues(
-            elements = response.elements.orEmpty(),
+        // Semua mirror Overpass gagal/timeout/429 -> fallback otomatis ke data nyata Photon (OSM)
+        Log.w(
+            LOG_TAG,
+            "All Overpass mirrors failed; falling back to Photon OSM API around lat=$latitude, lon=$longitude"
+        )
+        val photonOutcome = executePhotonFallback(
+            searchLat = latitude,
+            searchLon = longitude,
             distanceOriginLat = distanceOriginLat,
             distanceOriginLon = distanceOriginLon
         )
 
-        if (mappedVenues.isNotEmpty()) {
-            VenueSearchResult(
-                venues = mappedVenues,
+        when {
+            photonOutcome.venues.isNotEmpty() -> VenueSearchResult(
+                venues = photonOutcome.venues,
                 infoMessage = null,
                 errorMessage = null
             )
-        } else {
-            VenueSearchResult(
+
+            photonOutcome.anyRequestSucceeded -> VenueSearchResult(
                 venues = emptyList(),
                 infoMessage = EMPTY_AREA_FRIENDLY_MESSAGE,
                 errorMessage = null
+            )
+
+            else -> VenueSearchResult(
+                venues = emptyList(),
+                errorMessage = "Server OpenStreetMap sedang sibuk atau koneksi terbatas. Geser peta atau coba ketuk 'Telusuri area ini' kembali."
             )
         }
     }
@@ -136,23 +174,250 @@ class OsmVenueRepository(
     }
 
     /**
-     * Mencoba server Overpass utama terlebih dahulu; bila timeout/429/error,
-     * otomatis mencoba server mirror cadangan `overpass.kumi.systems`.
+     * Mencoba daftar mirror Overpass API secara berurutan dan mencatat detail error sebenarnya
+     * ke Logcat (`AktivFitOverpass`) agar status HTTP 400/429/504 atau kesalahan jaringan terlihat jelas.
      */
     private suspend fun executeOverpassWithMirrorFallback(query: String): OverpassResponse? {
         for (endpoint in OVERPASS_ENDPOINTS) {
             try {
-                return overpassApiService.queryNearbySportVenues(
+                val response = overpassApiService.queryNearbySportVenues(
                     url = endpoint,
                     query = query
                 )
+                Log.w(
+                    LOG_TAG,
+                    "Overpass success on $endpoint -> elements=${response.elements?.size ?: 0}"
+                )
+                return response
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) {
-                // Lanjut ke mirror cadangan berikutnya
+            } catch (httpEx: HttpException) {
+                Log.w(
+                    LOG_TAG,
+                    "Overpass HTTP error on $endpoint: code=${httpEx.code()} message=${httpEx.message()}"
+                )
+            } catch (e: Exception) {
+                Log.w(
+                    LOG_TAG,
+                    "Overpass failure on $endpoint: ${e.javaClass.simpleName} - ${e.message}"
+                )
             }
         }
         return null
+    }
+
+    /**
+     * Fallback data nyata 100% berbasis OpenStreetMap melalui Photon API (`https://photon.komoot.io/api/`).
+     * Menjalankan pencarian paralel untuk beberapa kata kunci olahraga nyata, memfilter hasil
+     * dalam radius maksimal 15 km (`Location.distanceBetween`), deduplikasi, dan mengurutkan terdekat.
+     */
+    private suspend fun executePhotonFallback(
+        searchLat: Double,
+        searchLon: Double,
+        distanceOriginLat: Double,
+        distanceOriginLon: Double
+    ): PhotonFallbackOutcome = coroutineScope {
+        val keywordResults = PHOTON_SPORT_KEYWORDS.map { keyword ->
+            async {
+                try {
+                    val response = photonApiService.searchNearbyPlaces(
+                        query = keyword,
+                        latitude = searchLat,
+                        longitude = searchLon,
+                        limit = PHOTON_LIMIT_PER_KEYWORD
+                    )
+                    PhotonKeywordResult(
+                        keyword = keyword,
+                        succeeded = true,
+                        features = response.features.orEmpty()
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (httpEx: HttpException) {
+                    Log.w(
+                        LOG_TAG,
+                        "Photon HTTP error (q=$keyword): code=${httpEx.code()} message=${httpEx.message()}"
+                    )
+                    PhotonKeywordResult(keyword = keyword, succeeded = false, features = emptyList())
+                } catch (e: Exception) {
+                    Log.w(
+                        LOG_TAG,
+                        "Photon failure (q=$keyword): ${e.javaClass.simpleName} - ${e.message}"
+                    )
+                    PhotonKeywordResult(keyword = keyword, succeeded = false, features = emptyList())
+                }
+            }
+        }.awaitAll()
+
+        val anySucceeded = keywordResults.any { it.succeeded }
+        val allFeatures = keywordResults.flatMap { it.features }
+
+        val mapped = mapPhotonFeaturesToVenues(
+            features = allFeatures,
+            searchLat = searchLat,
+            searchLon = searchLon,
+            distanceOriginLat = distanceOriginLat,
+            distanceOriginLon = distanceOriginLon
+        )
+
+        Log.w(
+            LOG_TAG,
+            "Photon fallback finished: anySucceeded=$anySucceeded rawFeatures=${allFeatures.size} filteredVenues=${mapped.size}"
+        )
+
+        PhotonFallbackOutcome(
+            venues = mapped,
+            anyRequestSucceeded = anySucceeded
+        )
+    }
+
+    private fun mapPhotonFeaturesToVenues(
+        features: List<PhotonFeature>,
+        searchLat: Double,
+        searchLon: Double,
+        distanceOriginLat: Double,
+        distanceOriginLon: Double
+    ): List<SportVenue> {
+        val seenOsmIds = HashSet<String>()
+        val uniqueVenues = mutableListOf<SportVenue>()
+
+        for (feature in features) {
+            val coords = feature.geometry?.coordinates
+            if (coords == null || coords.size < 2) continue
+            val lon = coords[0]
+            val lat = coords[1]
+            if (!lat.isFinite() || !lon.isFinite()) continue
+
+            // Filter ketat dalam radius maksimal 15 km dari titik pencarian
+            val distanceFromSearch = computeDistanceMeters(searchLat, searchLon, lat, lon)
+            if (distanceFromSearch > PHOTON_MAX_RADIUS_METERS) continue
+
+            val props = feature.properties ?: continue
+            val rawName = props.name?.trim().orEmpty()
+            if (rawName.isBlank()) continue
+
+            if (!isRelevantPhotonFeature(props, rawName)) continue
+
+            val osmKey = props.osmKey?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val osmValue = props.osmValue?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val sportTag = if (osmKey == "sport") osmValue else ""
+            val leisureTag = if (osmKey == "leisure") osmValue else ""
+
+            val osmDedupKey = if (props.osmId != null && props.osmId != 0L) {
+                "${props.osmType.orEmpty().lowercase(Locale.ROOT)}_${props.osmId}"
+            } else {
+                ""
+            }
+            if (osmDedupKey.isNotBlank() && !seenOsmIds.add(osmDedupKey)) continue
+
+            val isSpatialDuplicate = uniqueVenues.any { existing ->
+                val sameName = existing.name.equals(rawName, ignoreCase = true)
+                val veryClose = computeDistanceMeters(
+                    existing.latitude,
+                    existing.longitude,
+                    lat,
+                    lon
+                ) < 40.0
+                sameName && veryClose
+            }
+            if (isSpatialDuplicate) continue
+
+            val category = classifyVenueCategory(
+                name = rawName,
+                sportTag = sportTag,
+                leisureTag = leisureTag
+            )
+            val distanceFromUser = computeDistanceMeters(
+                startLat = distanceOriginLat,
+                startLon = distanceOriginLon,
+                endLat = lat,
+                endLon = lon
+            )
+
+            val idSuffix = osmDedupKey.ifBlank {
+                "${rawName.lowercase(Locale.ROOT).hashCode()}_${(lat * 10000).toInt()}_${(lon * 10000).toInt()}"
+            }
+
+            uniqueVenues.add(
+                SportVenue(
+                    id = "photon_$idSuffix",
+                    name = rawName,
+                    category = category,
+                    latitude = lat,
+                    longitude = lon,
+                    address = buildAddressFromPhoton(props),
+                    sportType = resolveSportTypeLabel(
+                        category = category,
+                        name = rawName,
+                        sportTag = sportTag,
+                        leisureTag = leisureTag
+                    ),
+                    distanceMeters = distanceFromUser,
+                    isOpenHint = "Jam operasional mengikuti lokasi",
+                    source = VenueSource.OSM
+                )
+            )
+        }
+
+        return uniqueVenues.sortedBy { it.distanceMeters }
+    }
+
+    private fun isRelevantPhotonFeature(
+        props: PhotonProperties,
+        name: String
+    ): Boolean {
+        val osmKey = props.osmKey?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val osmValue = props.osmValue?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val nameLower = name.lowercase(Locale.ROOT)
+
+        val hasDirectSportTag = osmKey == "sport" ||
+            (osmKey == "leisure" && osmValue in VALID_SPORT_LEISURE_TAGS)
+
+        if (osmKey in EXCLUDED_PHOTON_KEYS && !hasDirectSportTag) return false
+        if (osmKey == "amenity" && osmValue in EXCLUDED_NON_SPORT_AMENITIES) {
+            return false
+        }
+
+        if (!hasDirectSportTag) {
+            if (nameLower.startsWith("jalan ") ||
+                nameLower.startsWith("jl.") ||
+                nameLower.startsWith("jl ") ||
+                nameLower.startsWith("gang ") ||
+                nameLower.startsWith("gg.") ||
+                "parkir" in nameLower ||
+                "halte" in nameLower ||
+                "warung" in nameLower ||
+                "warkop" in nameLower ||
+                "masjid" in nameLower ||
+                "mushola" in nameLower
+            ) {
+                return false
+            }
+        }
+
+        return hasDirectSportTag || PHOTON_RELEVANT_NAME_HINTS.any { hint -> hint in nameLower }
+    }
+
+    private fun buildAddressFromPhoton(props: PhotonProperties): String {
+        val street = listOfNotNull(
+            props.street?.trim()?.takeIf { it.isNotBlank() },
+            props.houseNumber?.trim()?.takeIf { it.isNotBlank() }?.let { "No. $it" }
+        ).joinToString(" ")
+
+        val parts = listOfNotNull(
+            street.takeIf { it.isNotBlank() },
+            props.district?.trim()?.takeIf { it.isNotBlank() }
+                ?: props.locality?.trim()?.takeIf { it.isNotBlank() },
+            props.city?.trim()?.takeIf { it.isNotBlank() }
+                ?: props.county?.trim()?.takeIf { it.isNotBlank() },
+            props.state?.trim()?.takeIf { it.isNotBlank() }
+        ).distinct()
+
+        return if (parts.isNotEmpty()) {
+            parts.joinToString(", ")
+        } else {
+            "Data alamat belum lengkap di OpenStreetMap"
+        }
     }
 
     private fun buildOverpassQuery(
@@ -162,14 +427,10 @@ class OsmVenueRepository(
     ): String {
         val latStr = String.format(Locale.US, "%.6f", latitude)
         val lonStr = String.format(Locale.US, "%.6f", longitude)
-        return """
-            [out:json][timeout:18];
-            (
-              nw(around:$radiusMeters,$latStr,$lonStr)["leisure"~"^(pitch|sports_centre|stadium|fitness_centre|track|swimming_pool)$"];
-              nw(around:$radiusMeters,$latStr,$lonStr)["sport"~"futsal|soccer|badminton|tennis|padel|fitness|running|basketball|volleyball",i];
-            );
-            out center 50;
-        """.trimIndent()
+        return "[out:json][timeout:15];(" +
+            "nw(around:$radiusMeters,$latStr,$lonStr)[\"leisure\"~\"^(pitch|sports_centre|stadium|fitness_centre|track|swimming_pool)$\"];" +
+            "nw(around:$radiusMeters,$latStr,$lonStr)[\"sport\"~\"futsal|soccer|badminton|tennis|padel|fitness|running|basketball|volleyball\"];" +
+            ");out center 50;"
     }
 
     private fun mapOverpassElementsToVenues(
@@ -258,9 +519,7 @@ class OsmVenueRepository(
     }
 
     /**
-     * Menyaring elemen OSM yang tidak relevan (mis. jalan raya biasa seperti "Jl. Stadion"
-     * atau "Jl. Lapangan Bola", halte bus, tempat parkir, restoran, toko biasa) yang ikut
-     * tertangkap oleh query berbasis tag `name`.
+     * Menyaring elemen OSM yang tidak relevan (mis. jalan raya biasa, halte, parkiran, toko biasa).
      */
     private fun isRelevantSportElement(tags: Map<String, String>): Boolean {
         val leisure = tags["leisure"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -268,7 +527,6 @@ class OsmVenueRepository(
         val nameLower = tags["name"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val hasDirectSportTag = sport.isNotEmpty() || leisure in VALID_SPORT_LEISURE_TAGS
 
-        // Tolak jalan raya, jalur kereta, batas wilayah, sungai, halte/transportasi umum
         if (tags.containsKey("highway") && !hasDirectSportTag) return false
         if (tags.containsKey("railway") || tags.containsKey("route") || tags.containsKey("boundary")) {
             return false
@@ -279,14 +537,12 @@ class OsmVenueRepository(
             return false
         }
 
-        // Tolak amenity/toko/kantor non-olahraga yang hanya kebetulan bernama "Lapangan ..." atau "GOR ..."
         val amenity = tags["amenity"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (!hasDirectSportTag && amenity in EXCLUDED_NON_SPORT_AMENITIES) return false
         if (!hasDirectSportTag && (tags.containsKey("shop") || tags.containsKey("office"))) {
             return false
         }
 
-        // Tolak nama jalan/parkiran/upacara tanpa tag sport/leisure
         if (!hasDirectSportTag) {
             if (nameLower.startsWith("jalan ") ||
                 nameLower.startsWith("jl.") ||
@@ -520,18 +776,71 @@ class OsmVenueRepository(
         val hasExplicitName: Boolean
     )
 
+    private data class PhotonKeywordResult(
+        val keyword: String,
+        val succeeded: Boolean,
+        val features: List<PhotonFeature>
+    )
+
+    private data class PhotonFallbackOutcome(
+        val venues: List<SportVenue>,
+        val anyRequestSucceeded: Boolean
+    )
+
     companion object {
+        private const val LOG_TAG = "AktivFitOverpass"
         private const val MIN_SEARCH_RADIUS_METERS = 3000
         private const val MAX_SEARCH_RADIUS_METERS = 5_000
+        private const val PHOTON_MAX_RADIUS_METERS = 15_000.0
+        private const val PHOTON_LIMIT_PER_KEYWORD = 15
 
         private val OVERPASS_ENDPOINTS = listOf(
             "https://overpass-api.de/api/interpreter",
-            "https://overpass.kumi.systems/api/interpreter",
-            "https://overpass.private.coffee/api/interpreter"
+            "https://overpass.private.coffee/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+        )
+
+        private val PHOTON_SPORT_KEYWORDS = listOf(
+            "futsal",
+            "lapangan",
+            "stadion",
+            "gor",
+            "gym"
+        )
+
+        private val PHOTON_RELEVANT_NAME_HINTS = listOf(
+            "futsal",
+            "lapangan",
+            "stadion",
+            "stadium",
+            "gor",
+            "gym",
+            "fitness",
+            "badminton",
+            "bulutangkis",
+            "padel",
+            "tenis",
+            "tennis",
+            "soccer",
+            "sport",
+            "arena",
+            "gelanggang",
+            "kolam renang"
+        )
+
+        private val EXCLUDED_PHOTON_KEYS = setOf(
+            "highway",
+            "railway",
+            "boundary",
+            "waterway",
+            "place",
+            "public_transport",
+            "shop",
+            "office"
         )
 
         const val EMPTY_AREA_FRIENDLY_MESSAGE =
-            "Belum ada fasilitas olahraga terdata di area ini. Geser peta ke area lain lalu ketuk 'Telusuri area ini'."
+            "Belum ada fasilitas olahraga terdata di area ini. Geser peta ke pusat kota terdekat lalu ketuk 'Telusuri area ini'."
 
         private val VALID_SPORT_LEISURE_TAGS = setOf(
             "pitch",

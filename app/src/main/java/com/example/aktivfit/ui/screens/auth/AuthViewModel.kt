@@ -1,8 +1,11 @@
 package com.example.aktivfit.ui.screens.auth
 
+import android.content.Context
+import android.util.Log
 import android.util.Patterns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.aktivfit.data.auth.GoogleSignInHelper
 import com.example.aktivfit.data.auth.GoogleSignInResult
 import com.example.aktivfit.domain.repository.AuthRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -18,6 +21,7 @@ import javax.inject.Inject
 
 /**
  * ViewModel untuk mengelola validasi input, login/registrasi email, dan Google Sign-In.
+ * Menjadi satu-satunya sumber kebenaran untuk state loading (`isLoading` & `isGoogleLoading`).
  */
 @HiltViewModel
 class AuthViewModel @Inject constructor(
@@ -161,72 +165,56 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    fun onGoogleSignInStarted() {
-        _uiState.update { it.copy(isGoogleLoading = true, errorMessage = null) }
-    }
+    /**
+     * Alur tunggal Google Sign-In dengan satu sumber state [AuthUiState.isGoogleLoading].
+     * Blok `finally` menjamin indikator loading selalu di-reset pada seluruh skenario
+     * (sukses, batal, timeout, maupun error).
+     */
+    fun onGoogleSignInClick(context: Context) {
+        if (_uiState.value.isBusy) return
 
-    fun onGoogleSignInAborted(message: String? = null) {
-        _uiState.update { state ->
-            state.copy(
-                isGoogleLoading = false,
-                errorMessage = message ?: state.errorMessage,
-                errorNonce = if (message != null) state.errorNonce + 1 else state.errorNonce
-            )
-        }
-    }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isGoogleLoading = true, errorMessage = null) }
+            try {
+                when (val credentialResult = GoogleSignInHelper.requestGoogleIdToken(context)) {
+                    GoogleSignInResult.Cancelled -> {
+                        showError("Login Google dibatalkan.")
+                    }
 
-    fun onGoogleSignInResult(result: GoogleSignInResult) {
-        when (result) {
-            GoogleSignInResult.Cancelled -> {
-                _uiState.update {
-                    it.copy(
-                        isGoogleLoading = false,
-                        errorMessage = "Login dibatalkan",
-                        errorNonce = it.errorNonce + 1
-                    )
-                }
-            }
+                    is GoogleSignInResult.Error -> {
+                        showError(credentialResult.message)
+                    }
 
-            is GoogleSignInResult.Error -> {
-                _uiState.update {
-                    it.copy(
-                        isGoogleLoading = false,
-                        errorMessage = result.message,
-                        errorNonce = it.errorNonce + 1
-                    )
-                }
-            }
-
-            is GoogleSignInResult.Success -> {
-                viewModelScope.launch {
-                    _uiState.update { it.copy(isGoogleLoading = true, errorMessage = null) }
-                    try {
+                    is GoogleSignInResult.Success -> {
                         val authResult = withTimeout(GOOGLE_AUTH_NETWORK_TIMEOUT_MS) {
-                            authRepository.loginWithGoogle(result.idToken)
+                            authRepository.loginWithGoogle(credentialResult.idToken)
                         }
                         authResult.onSuccess {
                             _uiState.update { it.copy(errorMessage = null) }
                         }.onFailure { throwable ->
-                            showError(
-                                throwable.message
-                                    ?: "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
-                            )
+                            val msg = throwable.message?.takeIf { it.isNotBlank() }
+                                ?: "Login Google gagal (${throwable.javaClass.simpleName})."
+                            Log.d(GoogleSignInHelper.LOG_TAG, "[7] Error: $msg")
+                            showError(msg)
                         }
-                    } catch (_: TimeoutCancellationException) {
-                        showError(
-                            "Koneksi ke server Google/Firebase terlalu lama. Periksa jaringan dan coba lagi."
-                        )
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        showError(
-                            e.message
-                                ?: "Login Google gagal. Pastikan akun Google & SHA-1 Firebase sudah aktif."
-                        )
-                    } finally {
-                        _uiState.update { it.copy(isGoogleLoading = false) }
                     }
                 }
+            } catch (e: TimeoutCancellationException) {
+                val msg =
+                    "Koneksi ke server Google/Firebase terlalu lama (${e.javaClass.simpleName}). Periksa jaringan dan coba lagi."
+                Log.d(GoogleSignInHelper.LOG_TAG, "[7] Error: $msg")
+                showError(msg)
+            } catch (ce: CancellationException) {
+                Log.d(GoogleSignInHelper.LOG_TAG, "[7] Error: ViewModel coroutine cancelled")
+                throw ce
+            } catch (e: Exception) {
+                val detail = e.message?.take(90).orEmpty()
+                val suffix = if (detail.isNotBlank()) ": $detail" else ""
+                val msg = "Login Google gagal (${e.javaClass.simpleName}$suffix)."
+                Log.d(GoogleSignInHelper.LOG_TAG, "[7] Error: $msg")
+                showError(msg)
+            } finally {
+                _uiState.update { it.copy(isGoogleLoading = false) }
             }
         }
     }
@@ -283,6 +271,6 @@ class AuthViewModel @Inject constructor(
     }
 
     private companion object {
-        const val GOOGLE_AUTH_NETWORK_TIMEOUT_MS = 15_000L
+        const val GOOGLE_AUTH_NETWORK_TIMEOUT_MS = 20_000L
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import android.net.Uri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -39,6 +40,9 @@ import com.example.aktivfit.domain.model.ThemeMode
 import com.example.aktivfit.domain.model.UserProfile
 import com.example.aktivfit.ui.screens.activity.SportCatalogScreen
 import com.example.aktivfit.ui.screens.admin.AdminDashboardScreen
+import com.example.aktivfit.ui.screens.analytics.HistoryAnalyticsScreen
+import com.example.aktivfit.ui.screens.analytics.WorkoutDetailScreen
+import com.example.aktivfit.ui.screens.analytics.WorkoutDetailViewModel
 import com.example.aktivfit.ui.screens.auth.LoginScreen
 import com.example.aktivfit.ui.screens.auth.RegisterScreen
 import com.example.aktivfit.ui.screens.coaching.WarmUpAndCoachingScreen
@@ -56,6 +60,11 @@ private const val ROUTE_AUTH_LOGIN = "auth_login"
 private const val ROUTE_AUTH_REGISTER = "auth_register"
 private const val ROUTE_ADMIN_DASHBOARD = "admin_dashboard"
 private const val ROUTE_OCR_SCAN = "ocr_scan"
+private const val ROUTE_HISTORY_ANALYTICS = "history_analytics"
+private const val ROUTE_WORKOUT_DETAIL_BASE = "workout_detail"
+private const val ROUTE_WORKOUT_DETAIL =
+    "$ROUTE_WORKOUT_DETAIL_BASE/{${WorkoutDetailViewModel.ARG_WORKOUT_ID}}"
+private const val KEY_WORKOUT_DELETED_MESSAGE = "workout_deleted_message"
 private const val ROUTE_WARMUP_COACHING_BASE = "warmup_coaching"
 private const val ROUTE_WARMUP_COACHING =
     "$ROUTE_WARMUP_COACHING_BASE?sport={${WarmUpAndCoachingViewModel.ARG_SPORT_CATEGORY}}"
@@ -255,6 +264,23 @@ private fun MainAppNavHost(
         }
     }
 
+    val openHistoryAnalytics: () -> Unit = {
+        if (currentRoute != ROUTE_HISTORY_ANALYTICS) {
+            navController.navigate(ROUTE_HISTORY_ANALYTICS) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    val openWorkoutDetail: (String) -> Unit = { workoutId ->
+        val cleanId = workoutId.trim()
+        if (cleanId.isNotEmpty()) {
+            navController.navigate("$ROUTE_WORKOUT_DETAIL_BASE/${Uri.encode(cleanId)}") {
+                launchSingleTop = true
+            }
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -272,13 +298,24 @@ private fun MainAppNavHost(
             startDestination = AktivFitDestination.HOME.route,
             modifier = Modifier.fillMaxSize()
         ) {
-            composable(route = AktivFitDestination.HOME.route) {
+            composable(route = AktivFitDestination.HOME.route) { entry ->
+                val deletedMessage by entry.savedStateHandle
+                    .getStateFlow<String?>(KEY_WORKOUT_DELETED_MESSAGE, null)
+                    .collectAsStateWithLifecycle()
+
                 HomeScreen(
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = onToggleTheme,
                     onProfileClick = { navigateToTab(AktivFitDestination.PROFILE) },
                     onOpenShopTab = { navigateToTab(AktivFitDestination.SHOP) },
                     onOpenOcrScan = openOcrScan,
+                    onOpenHistoryAnalytics = openHistoryAnalytics,
+                    onOpenActivityTab = { navigateToTab(AktivFitDestination.ACTIVITY) },
+                    onWorkoutClick = openWorkoutDetail,
+                    deletedFeedbackMessage = deletedMessage,
+                    onConsumeDeletedFeedback = {
+                        entry.savedStateHandle[KEY_WORKOUT_DELETED_MESSAGE] = null
+                    },
                     userProfile = userProfile,
                     onOpenAdminDashboard = if (userProfile.isAdmin) openAdminDashboard else null,
                     contentPadding = innerPadding
@@ -290,6 +327,7 @@ private fun MainAppNavHost(
                     onOpenWarmUpAndCoaching = openWarmUpAndCoaching,
                     onStartWorkout = openActiveWorkout,
                     onOpenOcrScan = openOcrScan,
+                    onOpenHistoryAnalytics = openHistoryAnalytics,
                     contentPadding = innerPadding
                 )
             }
@@ -312,6 +350,45 @@ private fun MainAppNavHost(
                     onSelectThemeMode = onSelectThemeMode,
                     onOpenAdminDashboard = openAdminDashboard,
                     contentPadding = innerPadding
+                )
+            }
+
+            composable(route = ROUTE_HISTORY_ANALYTICS) { entry ->
+                val deletedMessage by entry.savedStateHandle
+                    .getStateFlow<String?>(KEY_WORKOUT_DELETED_MESSAGE, null)
+                    .collectAsStateWithLifecycle()
+
+                HistoryAnalyticsScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onWorkoutClick = openWorkoutDetail,
+                    onStartWorkoutCatalog = {
+                        navController.popBackStack()
+                        navigateToTab(AktivFitDestination.ACTIVITY)
+                    },
+                    onOpenOcrScan = openOcrScan,
+                    deletedFeedbackMessage = deletedMessage,
+                    onConsumeDeletedFeedback = {
+                        entry.savedStateHandle[KEY_WORKOUT_DELETED_MESSAGE] = null
+                    }
+                )
+            }
+
+            composable(
+                route = ROUTE_WORKOUT_DETAIL,
+                arguments = listOf(
+                    navArgument(WorkoutDetailViewModel.ARG_WORKOUT_ID) {
+                        type = NavType.StringType
+                    }
+                )
+            ) {
+                WorkoutDetailScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onDeletedSuccess = { message ->
+                        navController.previousBackStackEntry
+                            ?.savedStateHandle
+                            ?.set(KEY_WORKOUT_DELETED_MESSAGE, message)
+                        navController.popBackStack()
+                    }
                 )
             }
 
