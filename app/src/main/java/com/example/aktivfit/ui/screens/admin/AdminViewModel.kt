@@ -2,6 +2,7 @@ package com.example.aktivfit.ui.screens.admin
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.aktivfit.domain.model.AdminVenue
 import com.example.aktivfit.domain.model.ShopProduct
 import com.example.aktivfit.domain.model.SportItem
 import com.example.aktivfit.domain.model.WarmUpItem
@@ -17,7 +18,8 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * ViewModel Panel Admin untuk mengelola CRUD real-time koleksi `sports`, `warmups`, dan `shop_products`.
+ * ViewModel Panel Admin untuk mengelola CRUD real-time koleksi
+ * `sports`, `warmups`, `shop_products`, dan `venues`.
  */
 @HiltViewModel
 class AdminViewModel @Inject constructor(
@@ -30,11 +32,13 @@ class AdminViewModel @Inject constructor(
     private var sportsJob: Job? = null
     private var warmUpsJob: Job? = null
     private var shopJob: Job? = null
+    private var venuesJob: Job? = null
 
     init {
         observeSports()
         observeWarmUps()
         observeShopProducts()
+        observeVenues()
     }
 
     fun onSelectTab(tab: AdminTab) {
@@ -46,6 +50,7 @@ class AdminViewModel @Inject constructor(
             AdminTab.SPORTS -> observeSports()
             AdminTab.WARMUPS -> observeWarmUps()
             AdminTab.SHOP -> observeShopProducts()
+            AdminTab.VENUES -> observeVenues()
         }
     }
 
@@ -121,6 +126,32 @@ class AdminViewModel @Inject constructor(
                             shopProducts = items,
                             isLoadingShop = false,
                             shopError = null
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun observeVenues() {
+        venuesJob?.cancel()
+        venuesJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingVenues = true, venuesError = null) }
+            adminRepository.observeVenues()
+                .catch { throwable ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingVenues = false,
+                            venuesError = throwable.message
+                                ?: "Gagal memuat daftar lapangan dari Firestore."
+                        )
+                    }
+                }
+                .collect { items ->
+                    _uiState.update {
+                        it.copy(
+                            venues = items,
+                            isLoadingVenues = false,
+                            venuesError = null
                         )
                     }
                 }
@@ -274,6 +305,57 @@ class AdminViewModel @Inject constructor(
                         it.copy(
                             isSubmitting = false,
                             snackbarMessage = throwable.message ?: "Gagal menghapus produk toko."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun saveVenue(item: AdminVenue) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, snackbarMessage = null) }
+            val isEdit = item.id.isNotBlank()
+            adminRepository.saveVenue(item)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            snackbarMessage = if (isEdit) {
+                                "Data lapangan berhasil diperbarui."
+                            } else {
+                                "Lapangan baru berhasil ditambahkan."
+                            }
+                        )
+                    }
+                }
+                .onFailure { throwable ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            snackbarMessage = throwable.message ?: "Gagal menyimpan data lapangan."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun deleteVenue(id: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, snackbarMessage = null) }
+            adminRepository.deleteVenue(id)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            snackbarMessage = "Lapangan berhasil dihapus."
+                        )
+                    }
+                }
+                .onFailure { throwable ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            snackbarMessage = throwable.message ?: "Gagal menghapus lapangan."
                         )
                     }
                 }

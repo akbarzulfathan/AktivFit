@@ -35,9 +35,10 @@ import kotlin.math.sqrt
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
- * ViewModel untuk fitur Eksplorasi Lapangan & Fasilitas Olahraga Terdekat (Sesi 6).
- * Mengelola izin lokasi, pengambilan posisi via [FusedLocationProviderClient], pencarian Overpass API
- * (termasuk fitur "Telusuri area ini" saat peta digeser manual), filter kategori, serta rute OSRM.
+ * ViewModel untuk fitur Eksplorasi Lapangan & Fasilitas Olahraga Terdekat (Hybrid Venue Search).
+ * Mengelola izin lokasi, pengambilan posisi via [FusedLocationProviderClient], pencarian Hybrid
+ * (Firestore `venues` + Overpass + Photon + Nominatim Live Search), fitur "Telusuri area ini"
+ * saat peta digeser > 500 m, filter kategori, serta rute OSRM.
  */
 @HiltViewModel
 class ExploreVenuesViewModel @Inject constructor(
@@ -55,6 +56,12 @@ class ExploreVenuesViewModel @Inject constructor(
 
     private var fetchVenuesJob: Job? = null
     private var fetchRouteJob: Job? = null
+
+    /**
+     * Menyimpan daftar venue area terakhir sebelum pengguna menjalankan Live Search,
+     * agar saat kotak pencarian dikosongkan daftar area segera pulih tanpa perlu menunggu ulang.
+     */
+    private var lastAreaVenuesCache: List<SportVenue> = emptyList()
 
     init {
         if (_uiState.value.isLocationPermissionGranted) {
@@ -100,6 +107,7 @@ class ExploreVenuesViewModel @Inject constructor(
                 isUsingDefaultArea = true,
                 userLocation = DEFAULT_EXPLORE_LOCATION,
                 hasRealGpsLocation = false,
+                activeLiveSearchQuery = null,
                 showSearchThisAreaButton = false,
                 pendingMapCenterLat = null,
                 pendingMapCenterLon = null,
@@ -146,7 +154,7 @@ class ExploreVenuesViewModel @Inject constructor(
     }
 
     /**
-     * Menjalankan pencarian Overpass API baru pada koordinat pusat peta terbaru
+     * Menjalankan pencarian Hybrid baru pada koordinat pusat peta terbaru
      * saat tombol mengambang "Telusuri area ini" ditekan.
      */
     fun onSearchThisArea() {
@@ -158,6 +166,7 @@ class ExploreVenuesViewModel @Inject constructor(
             MAX_SEARCH_RADIUS_METERS
         )
 
+        val liveQuery = state.searchQuery.trim()
         _uiState.update {
             it.copy(
                 showSearchThisAreaButton = false,
@@ -166,12 +175,20 @@ class ExploreVenuesViewModel @Inject constructor(
             )
         }
 
-        loadNearbyVenues(
-            searchLat = targetLat,
-            searchLon = targetLon,
-            radiusMeters = targetRadius,
-            keepDefaultLocationNote = false
-        )
+        if (!state.activeLiveSearchQuery.isNullOrBlank() && liveQuery.isNotBlank()) {
+            executeLiveSearch(
+                query = liveQuery,
+                searchLat = targetLat,
+                searchLon = targetLon
+            )
+        } else {
+            loadNearbyVenues(
+                searchLat = targetLat,
+                searchLon = targetLon,
+                radiusMeters = targetRadius,
+                keepDefaultLocationNote = false
+            )
+        }
     }
 
     fun onRefreshArea() {
@@ -181,6 +198,15 @@ class ExploreVenuesViewModel @Inject constructor(
             state.pendingMapCenterLon != null
         ) {
             onSearchThisArea()
+            return
+        }
+
+        if (!state.activeLiveSearchQuery.isNullOrBlank() && state.searchQuery.isNotBlank()) {
+            executeLiveSearch(
+                query = state.searchQuery.trim(),
+                searchLat = state.effectiveSearchCenterLat,
+                searchLon = state.effectiveSearchCenterLon
+            )
             return
         }
 
@@ -214,7 +240,140 @@ class ExploreVenuesViewModel @Inject constructor(
     }
 
     fun onSearchQueryChange(query: String) {
+        val wasLiveSearching = !_uiState.value.activeLiveSearchQuery.isNullOrBlank()
+        if (query.isBlank() && wasLiveSearching) {
+            fetchVenuesJob?.cancel()
+            _uiState.update { state ->
+                state.copy(
+                    searchQuery = "",
+                    activeLiveSearchQuery = null,
+                    isLoadingVenues = false,
+                    venues = lastAreaVenuesCache,
+                    errorMessage = null,
+                    infoBannerMessage = if (!state.hasRealGpsLocation && state.isUsingDefaultArea) {
+                        "Menjelajah area default (Jakarta Pusat). Aktifkan izin lokasi kapan saja untuk hasil sekitar Anda."
+                    } else {
+                        null
+                    }
+                )
+            }
+            if (lastAreaVenuesCache.isEmpty()) {
+                val state = _uiState.value
+                loadNearbyVenues(
+                    searchLat = state.effectiveSearchCenterLat,
+                    searchLon = state.effectiveSearchCenterLon,
+                    radiusMeters = state.pendingSearchRadiusMeters.coerceIn(
+                        MIN_SEARCH_RADIUS_METERS,
+                        MAX_SEARCH_RADIUS_METERS
+                    ),
+                    keepDefaultLocationNote = !state.hasRealGpsLocation
+                )
+            }
+            return
+        }
+
         _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    /**
+     * Menjalankan Live Search gabungan (Firestore `venues` + Photon + Nominatim OSM)
+     * saat pengguna menekan aksi Search dari keyboard atau tombol ikon cari.
+     */
+    fun onSubmitSearch() {
+        val state = _uiState.value
+        val trimmedQuery = state.searchQuery.trim()
+        if (trimmedQuery.isBlank()) {
+            onSearchQueryChange("")
+            return
+        }
+
+        executeLiveSearch(
+            query = trimmedQuery,
+            searchLat = state.effectiveSearchCenterLat,
+            searchLon = state.effectiveSearchCenterLon
+        )
+    }
+
+    private fun executeLiveSearch(
+        query: String,
+        searchLat: Double,
+        searchLon: Double
+    ) {
+        fetchVenuesJob?.cancel()
+        val currentState = _uiState.value
+        val distanceOriginLat = if (currentState.hasRealGpsLocation) {
+            currentState.userLocation.latitude
+        } else {
+            searchLat
+        }
+        val distanceOriginLon = if (currentState.hasRealGpsLocation) {
+            currentState.userLocation.longitude
+        } else {
+            searchLon
+        }
+
+        fetchVenuesJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingVenues = true,
+                    selectedCategory = VenueCategory.ALL,
+                    selectedVenue = null,
+                    showDetailSheet = false,
+                    showSearchThisAreaButton = false,
+                    errorMessage = null
+                )
+            }
+
+            try {
+                val result = venueRepository.searchVenuesByQuery(
+                    query = query,
+                    latitude = searchLat,
+                    longitude = searchLon,
+                    distanceOriginLat = distanceOriginLat,
+                    distanceOriginLon = distanceOriginLon
+                )
+                val firstResult = result.venues.firstOrNull()
+
+                _uiState.update { state ->
+                    state.copy(
+                        isLoadingVenues = false,
+                        venues = result.venues,
+                        activeLiveSearchQuery = query,
+                        selectedVenue = firstResult,
+                        showDetailSheet = false,
+                        lastSearchedLat = searchLat,
+                        lastSearchedLon = searchLon,
+                        pendingMapCenterLat = null,
+                        pendingMapCenterLon = null,
+                        showSearchThisAreaButton = false,
+                        focusVenueToken = if (firstResult != null) {
+                            state.focusVenueToken + 1
+                        } else {
+                            state.focusVenueToken
+                        },
+                        infoBannerMessage = if (result.venues.isNotEmpty()) {
+                            "Menampilkan ${result.venues.size} hasil pencarian \"$query\"."
+                        } else {
+                            null
+                        },
+                        errorMessage = result.errorMessage
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingVenues = false,
+                        activeLiveSearchQuery = query,
+                        lastSearchedLat = searchLat,
+                        lastSearchedLon = searchLon,
+                        showSearchThisAreaButton = false,
+                        errorMessage = "Gagal menjalankan pencarian \"$query\". Periksa koneksi internet atau cari di Google Maps."
+                    )
+                }
+            }
+        }
     }
 
     fun onSelectCategory(category: VenueCategory) {
@@ -344,6 +503,7 @@ class ExploreVenuesViewModel @Inject constructor(
                 it.copy(
                     isLoadingLocation = true,
                     isLoadingVenues = true,
+                    activeLiveSearchQuery = null,
                     showSearchThisAreaButton = false,
                     pendingMapCenterLat = null,
                     pendingMapCenterLon = null,
@@ -384,6 +544,7 @@ class ExploreVenuesViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     isLoadingVenues = true,
+                    activeLiveSearchQuery = null,
                     showSearchThisAreaButton = false,
                     errorMessage = null
                 )
@@ -423,6 +584,8 @@ class ExploreVenuesViewModel @Inject constructor(
                 distanceOriginLat = distanceOriginLat,
                 distanceOriginLon = distanceOriginLon
             )
+            lastAreaVenuesCache = result.venues
+
             val bannerMessage = when {
                 result.errorMessage != null -> null
                 result.infoMessage != null && result.venues.isNotEmpty() -> result.infoMessage
@@ -437,6 +600,7 @@ class ExploreVenuesViewModel @Inject constructor(
                 state.copy(
                     isLoadingVenues = false,
                     venues = result.venues,
+                    activeLiveSearchQuery = null,
                     selectedVenue = updatedSelected,
                     lastSearchedLat = searchLat,
                     lastSearchedLon = searchLon,

@@ -1,5 +1,6 @@
 package com.example.aktivfit.domain.repository
 
+import com.example.aktivfit.domain.model.AdminVenue
 import com.example.aktivfit.domain.model.ShopProduct
 import com.example.aktivfit.domain.model.SportItem
 import com.example.aktivfit.domain.model.WarmUpItem
@@ -7,7 +8,7 @@ import kotlinx.coroutines.flow.Flow
 
 /**
  * Kontrak repository CRUD Admin untuk mengelola konten koleksi Firestore
- * (`sports`, `warmups`, dan `shop_products`).
+ * (`sports`, `warmups`, `shop_products`, dan `venues`).
  */
 interface AdminRepository {
     fun observeSports(): Flow<List<SportItem>>
@@ -21,4 +22,8 @@ interface AdminRepository {
     fun observeShopProducts(): Flow<List<ShopProduct>>
     suspend fun saveShopProduct(item: ShopProduct): Result<Unit>
     suspend fun deleteShopProduct(id: String): Result<Unit>
+
+    fun observeVenues(): Flow<List<AdminVenue>>
+    suspend fun saveVenue(item: AdminVenue): Result<Unit>
+    suspend fun deleteVenue(id: String): Result<Unit>
 }

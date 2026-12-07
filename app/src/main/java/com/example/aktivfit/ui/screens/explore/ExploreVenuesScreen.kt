@@ -38,6 +38,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.automirrored.rounded.List
@@ -90,7 +92,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -173,6 +178,7 @@ fun ExploreVenuesScreen(
         onUserMovedMap = viewModel::onUserMovedMap,
         onSearchThisArea = viewModel::onSearchThisArea,
         onSearchQueryChange = viewModel::onSearchQueryChange,
+        onSearchSubmit = viewModel::onSubmitSearch,
         onSelectCategory = viewModel::onSelectCategory,
         onToggleViewMode = viewModel::onToggleViewMode,
         onSelectVenue = { venue -> viewModel.onSelectVenue(venue, openDetailSheet = true) },
@@ -185,6 +191,20 @@ fun ExploreVenuesScreen(
             if (!launched) {
                 viewModel.onShowMessage(
                     "Tidak ditemukan aplikasi peta atau browser untuk membuka navigasi."
+                )
+            }
+        },
+        onSearchGoogleMaps = {
+            val launched = launchGoogleMapsSearch(
+                context = context,
+                centerLat = uiState.effectiveSearchCenterLat,
+                centerLon = uiState.effectiveSearchCenterLon,
+                rawQuery = uiState.searchQuery,
+                selectedCategory = uiState.selectedCategory
+            )
+            if (!launched) {
+                viewModel.onShowMessage(
+                    "Tidak ditemukan aplikasi Google Maps atau browser untuk membuka pencarian."
                 )
             }
         },
@@ -204,6 +224,7 @@ fun ExploreVenuesScreenContent(
     onUserMovedMap: (Double, Double, Int) -> Unit,
     onSearchThisArea: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
     onSelectCategory: (VenueCategory) -> Unit,
     onToggleViewMode: (ExploreViewMode) -> Unit,
     onSelectVenue: (SportVenue) -> Unit,
@@ -212,6 +233,7 @@ fun ExploreVenuesScreenContent(
     onViewRoute: (SportVenue) -> Unit,
     onClearActiveRoute: () -> Unit,
     onNavigateExternal: (SportVenue) -> Unit,
+    onSearchGoogleMaps: () -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() }
@@ -255,10 +277,12 @@ fun ExploreVenuesScreenContent(
                     onToggleViewMode = onToggleViewMode
                 )
 
-                // 2. Kolom Pencarian Nama/Alamat Lapangan
+                // 2. Kolom Pencarian Nama/Alamat Lapangan (mendukung Live Search + ImeAction.Search)
                 ExploreSearchBar(
                     query = uiState.searchQuery,
-                    onQueryChange = onSearchQueryChange
+                    isLoading = uiState.isLoadingVenues,
+                    onQueryChange = onSearchQueryChange,
+                    onSearchSubmit = onSearchSubmit
                 )
 
                 // 3. Barisan Filter Chip Kategori Olahraga (dengan kategori khusus Futsal)
@@ -267,7 +291,7 @@ fun ExploreVenuesScreenContent(
                     onSelectCategory = onSelectCategory
                 )
 
-                // 4. Banner Info Ramah (area default / catatan sinyal GPS)
+                // 4. Banner Info Ramah (area default / catatan sinyal GPS / hasil Live Search)
                 if (!uiState.infoBannerMessage.isNullOrBlank()) {
                     ExploreInfoBanner(
                         message = uiState.infoBannerMessage,
@@ -288,6 +312,8 @@ fun ExploreVenuesScreenContent(
                             onRecenterMap = onRecenterMap,
                             onClearActiveRoute = onClearActiveRoute,
                             onNavigateExternal = onNavigateExternal,
+                            onSearchGoogleMaps = onSearchGoogleMaps,
+                            onSearchSubmit = onSearchSubmit,
                             onRefreshArea = onRefreshArea,
                             onResetFilters = {
                                 onSearchQueryChange("")
@@ -306,6 +332,8 @@ fun ExploreVenuesScreenContent(
                             onSelectVenue = onSelectVenue,
                             onViewRoute = onViewRoute,
                             onNavigateExternal = onNavigateExternal,
+                            onSearchGoogleMaps = onSearchGoogleMaps,
+                            onSearchSubmit = onSearchSubmit,
                             onRefreshArea = onRefreshArea,
                             onSwitchToMap = { onToggleViewMode(ExploreViewMode.MAP) },
                             onResetFilters = {
@@ -642,18 +670,28 @@ private fun ViewModeSegment(
 @Composable
 private fun ExploreSearchBar(
     query: String,
-    onQueryChange: (String) -> Unit
+    isLoading: Boolean,
+    onQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit
 ) {
     val extendedColors = AktivFitTheme.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val triggerSearch = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        onSearchSubmit()
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(extendedColors.glassSurfaceHighlight)
             .border(1.dp, extendedColors.glassBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp),
+            .padding(start = 14.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -669,7 +707,7 @@ private fun ExploreSearchBar(
         ) {
             if (query.isEmpty()) {
                 Text(
-                    text = "Cari futsal, GOR, gym, stadion, atau taman...",
+                    text = "Cari futsal, mini soccer, GOR, gym...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = extendedColors.textSecondary,
                     maxLines = 1,
@@ -684,13 +722,17 @@ private fun ExploreSearchBar(
                     color = extendedColors.textPrimary
                 ),
                 cursorBrush = SolidColor(extendedColors.accentTeal),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { triggerSearch() }
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
         }
         if (query.isNotEmpty()) {
             IconButton(
                 onClick = { onQueryChange("") },
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.size(30.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -698,6 +740,30 @@ private fun ExploreSearchBar(
                     tint = extendedColors.textSecondary,
                     modifier = Modifier.size(16.dp)
                 )
+            }
+            FilledTonalIconButton(
+                onClick = triggerSearch,
+                enabled = !isLoading,
+                modifier = Modifier.size(34.dp),
+                shape = RoundedCornerShape(11.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = extendedColors.accentTealContainer,
+                    contentColor = extendedColors.accentTeal
+                )
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = extendedColors.accentTeal
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Jalankan pencarian lapangan",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
@@ -813,6 +879,8 @@ private fun ExploreMapModeContent(
     onRecenterMap: () -> Unit,
     onClearActiveRoute: () -> Unit,
     onNavigateExternal: (SportVenue) -> Unit,
+    onSearchGoogleMaps: () -> Unit,
+    onSearchSubmit: () -> Unit,
     onRefreshArea: () -> Unit,
     onResetFilters: () -> Unit,
     modifier: Modifier = Modifier
@@ -887,6 +955,8 @@ private fun ExploreMapModeContent(
                     Text(
                         text = if (uiState.isLoadingRoute) {
                             "Menghitung rute..."
+                        } else if (!uiState.activeLiveSearchQuery.isNullOrBlank() || uiState.searchQuery.isNotBlank()) {
+                            "Mencari lapangan..."
                         } else {
                             "Menelusuri area ini..."
                         },
@@ -927,7 +997,7 @@ private fun ExploreMapModeContent(
                             color = extendedColors.accentTeal
                         )
                         Text(
-                            text = "Mengambil data lapangan asli dari OpenStreetMap...",
+                            text = "Mengambil data lapangan dari AktivFit & OpenStreetMap...",
                             style = MaterialTheme.typography.bodySmall,
                             color = extendedColors.textSecondary
                         )
@@ -940,22 +1010,37 @@ private fun ExploreMapModeContent(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = uiState.errorMessage,
                             style = MaterialTheme.typography.bodySmall,
-                            color = extendedColors.textSecondary,
-                            modifier = Modifier.weight(1f)
+                            color = extendedColors.textSecondary
                         )
-                        TextButton(onClick = onRefreshArea) {
-                            Text(
-                                text = "Coba Lagi",
-                                color = extendedColors.accentTeal,
-                                fontWeight = FontWeight.SemiBold
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onRefreshArea,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, extendedColors.glassBorder),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = "Coba Lagi",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = extendedColors.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            GoogleMapsSearchQuickButton(
+                                onClick = onSearchGoogleMaps,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
                             )
                         }
                     }
@@ -967,46 +1052,98 @@ private fun ExploreMapModeContent(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(14.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = extendedColors.accentTeal,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = OsmVenueRepository.EMPTY_AREA_FRIENDLY_MESSAGE,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = extendedColors.textSecondary
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = extendedColors.accentTeal,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = if (!uiState.activeLiveSearchQuery.isNullOrBlank()) {
+                                    "Belum ditemukan hasil untuk \"${uiState.activeLiveSearchQuery}\" di area ini."
+                                } else {
+                                    OsmVenueRepository.EMPTY_AREA_FRIENDLY_MESSAGE
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extendedColors.textSecondary
+                            )
+                        }
+                        GoogleMapsSearchQuickButton(
+                            onClick = onSearchGoogleMaps,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
                         )
                     }
                 }
             }
 
             filteredVenues.isEmpty() -> {
+                val canRunOnlineSearch = uiState.searchQuery.isNotBlank() &&
+                    !uiState.isShowingLiveSearchResults
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Tidak ada lapangan yang cocok dengan filter kategori atau kata kunci saat ini.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = extendedColors.textSecondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onResetFilters) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
-                                text = "Reset",
-                                color = extendedColors.accentTeal,
-                                fontWeight = FontWeight.SemiBold
+                                text = "Tidak ada lapangan yang cocok dengan filter kategori atau kata kunci saat ini.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extendedColors.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onResetFilters) {
+                                Text(
+                                    text = "Reset",
+                                    color = extendedColors.accentTeal,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (canRunOnlineSearch) {
+                                OutlinedButton(
+                                    onClick = onSearchSubmit,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, extendedColors.accentTeal),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = extendedColors.accentTeal,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Cari Online",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = extendedColors.accentTeal,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            GoogleMapsSearchQuickButton(
+                                onClick = onSearchGoogleMaps,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
                             )
                         }
                     }
@@ -1033,6 +1170,39 @@ private fun ExploreMapModeContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GoogleMapsSearchQuickButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = AktivFitTheme.colors
+
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = extendedColors.accentTeal,
+            contentColor = MaterialTheme.colorScheme.onPrimary
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Map,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = "Cari di Google Maps",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1267,6 +1437,8 @@ private fun ExploreListModeContent(
     onSelectVenue: (SportVenue) -> Unit,
     onViewRoute: (SportVenue) -> Unit,
     onNavigateExternal: (SportVenue) -> Unit,
+    onSearchGoogleMaps: () -> Unit,
+    onSearchSubmit: () -> Unit,
     onRefreshArea: () -> Unit,
     onSwitchToMap: () -> Unit,
     onResetFilters: () -> Unit,
@@ -1304,15 +1476,20 @@ private fun ExploreListModeContent(
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                Button(
+                OutlinedButton(
                     onClick = onRefreshArea,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = extendedColors.accentTeal,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text(text = "Muat Ulang")
+                    Text(
+                        text = "Muat Ulang",
+                        color = extendedColors.accentTeal
+                    )
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                GoogleMapsSearchQuickButton(
+                    onClick = onSearchGoogleMaps,
+                    modifier = Modifier.height(42.dp)
+                )
             }
         }
 
@@ -1323,43 +1500,80 @@ private fun ExploreListModeContent(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = OsmVenueRepository.EMPTY_AREA_FRIENDLY_MESSAGE,
+                    text = if (!uiState.activeLiveSearchQuery.isNullOrBlank()) {
+                        "Belum ditemukan hasil untuk \"${uiState.activeLiveSearchQuery}\" di area ini."
+                    } else {
+                        OsmVenueRepository.EMPTY_AREA_FRIENDLY_MESSAGE
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = extendedColors.textSecondary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                Button(
+                GoogleMapsSearchQuickButton(
+                    onClick = onSearchGoogleMaps,
+                    modifier = Modifier.height(44.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
                     onClick = onSwitchToMap,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = extendedColors.accentTeal,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, extendedColors.glassBorder)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Map,
                         contentDescription = null,
+                        tint = extendedColors.textPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "Buka Peta & Geser Area")
+                    Text(
+                        text = "Buka Peta & Geser Area",
+                        color = extendedColors.textPrimary
+                    )
                 }
             }
         }
 
         filteredVenues.isEmpty() -> {
+            val canRunOnlineSearch = uiState.searchQuery.isNotBlank() &&
+                !uiState.isShowingLiveSearchResults
             Column(
                 modifier = modifier.padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Belum ada lapangan yang cocok dengan filter Anda.",
+                    text = "Belum ada lapangan yang cocok dengan filter atau kata kunci Anda.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = extendedColors.textSecondary,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+                if (canRunOnlineSearch) {
+                    Button(
+                        onClick = onSearchSubmit,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = extendedColors.accentTeal,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Cari \"${uiState.searchQuery.trim()}\" Online")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                GoogleMapsSearchQuickButton(
+                    onClick = onSearchGoogleMaps,
+                    modifier = Modifier.height(42.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(onClick = onResetFilters) {
                     Text(
                         text = "Tampilkan Semua Kategori",
@@ -1608,10 +1822,16 @@ private fun VenueDetailSheetContent(
                         containerColor = extendedColors.accentTealContainer,
                         contentColor = extendedColors.accentTeal
                     )
+                    val (sourceBg, sourceFg) = when (venue.source) {
+                        VenueSource.FIRESTORE ->
+                            extendedColors.statusInfoContainer to extendedColors.statusInfo
+                        VenueSource.OSM ->
+                            extendedColors.statusPositiveContainer to extendedColors.statusPositive
+                    }
                     VenueTagBadge(
                         text = venue.source.label,
-                        containerColor = extendedColors.statusPositiveContainer,
-                        contentColor = extendedColors.statusPositive
+                        containerColor = sourceBg,
+                        contentColor = sourceFg
                     )
                 }
             }
@@ -1905,6 +2125,74 @@ private fun launchGoogleMapsNavigation(
     }.getOrDefault(false)
 }
 
+/**
+ * Menentukan teks query yang tidak pernah kosong untuk pencarian Google Maps.
+ * Jika kotak pencarian kosong, gunakan label kategori aktif (mis. `"futsal"`) atau
+ * default `"lapangan olahraga"` bila kategori masih `ALL`.
+ */
+internal fun resolveGoogleMapsSearchQuery(
+    rawQuery: String,
+    selectedCategory: VenueCategory
+): String {
+    val trimmed = rawQuery.trim()
+    if (trimmed.isNotBlank()) return trimmed
+    return when (selectedCategory) {
+        VenueCategory.ALL -> "lapangan olahraga"
+        else -> selectedCategory.displayName.lowercase(Locale.ROOT)
+    }
+}
+
+/**
+ * Membuka pencarian cepat di Google Maps via Intent Android standar 100% gratis tanpa API Key:
+ * `geo:{centerLat},{centerLon}?q={encodedQuery}` (format [Locale.US]) dengan fallback browser
+ * `https://www.google.com/maps/search/?api=1&query={encodedQuery}` di dalam `runCatching`.
+ */
+private fun launchGoogleMapsSearch(
+    context: Context,
+    centerLat: Double,
+    centerLon: Double,
+    rawQuery: String,
+    selectedCategory: VenueCategory
+): Boolean {
+    val effectiveQuery = resolveGoogleMapsSearchQuery(
+        rawQuery = rawQuery,
+        selectedCategory = selectedCategory
+    )
+    val encodedQuery = Uri.encode(effectiveQuery)
+    val coordinates = String.format(
+        Locale.US,
+        "%.6f,%.6f",
+        centerLat,
+        centerLon
+    )
+
+    val geoIntent = Intent(
+        Intent.ACTION_VIEW,
+        "geo:$coordinates?q=$encodedQuery".toUri()
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    val openedMapsApp = runCatching {
+        context.startActivity(geoIntent)
+        true
+    }.getOrDefault(false)
+
+    if (openedMapsApp) return true
+
+    val browserFallbackIntent = Intent(
+        Intent.ACTION_VIEW,
+        "https://www.google.com/maps/search/?api=1&query=$encodedQuery".toUri()
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    return runCatching {
+        context.startActivity(browserFallbackIntent)
+        true
+    }.getOrDefault(false)
+}
+
 private fun openExploreAppSettings(context: Context) {
     runCatching {
         val intent = Intent(
@@ -1928,7 +2216,7 @@ private fun samplePreviewVenues(): List<SportVenue> = listOf(
         sportType = "Futsal",
         distanceMeters = 640.0,
         isOpenHint = "Buka 07.00 - 23.00",
-        source = VenueSource.OSM
+        source = VenueSource.FIRESTORE
     ),
     SportVenue(
         id = "preview_2",
@@ -1991,6 +2279,7 @@ private fun ExploreVenuesScreenLightPreview() {
                 onUserMovedMap = { _, _, _ -> },
                 onSearchThisArea = {},
                 onSearchQueryChange = {},
+                onSearchSubmit = {},
                 onSelectCategory = {},
                 onToggleViewMode = {},
                 onSelectVenue = {},
@@ -1998,7 +2287,8 @@ private fun ExploreVenuesScreenLightPreview() {
                 onRecenterMap = {},
                 onViewRoute = {},
                 onClearActiveRoute = {},
-                onNavigateExternal = {}
+                onNavigateExternal = {},
+                onSearchGoogleMaps = {}
             )
         }
     }
@@ -2031,6 +2321,7 @@ private fun ExploreVenuesScreenDarkPreview() {
                 onUserMovedMap = { _, _, _ -> },
                 onSearchThisArea = {},
                 onSearchQueryChange = {},
+                onSearchSubmit = {},
                 onSelectCategory = {},
                 onToggleViewMode = {},
                 onSelectVenue = {},
@@ -2038,7 +2329,8 @@ private fun ExploreVenuesScreenDarkPreview() {
                 onRecenterMap = {},
                 onViewRoute = {},
                 onClearActiveRoute = {},
-                onNavigateExternal = {}
+                onNavigateExternal = {},
+                onSearchGoogleMaps = {}
             )
         }
     }

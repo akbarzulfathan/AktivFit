@@ -35,6 +35,7 @@ data class ExploreVenuesUiState(
     val isLoadingVenues: Boolean = false,
     val venues: List<SportVenue> = emptyList(),
     val searchQuery: String = "",
+    val activeLiveSearchQuery: String? = null,
     val selectedCategory: VenueCategory = VenueCategory.ALL,
     val viewMode: ExploreViewMode = ExploreViewMode.MAP,
     val selectedVenue: SportVenue? = null,
@@ -62,15 +63,36 @@ data class ExploreVenuesUiState(
         get() = !isLocationPermissionGranted && !isUsingDefaultArea
 
     /**
+     * Apakah hasil yang tampil saat ini berasal dari pencarian aktif (Live Search).
+     */
+    val isShowingLiveSearchResults: Boolean
+        get() = !activeLiveSearchQuery.isNullOrBlank() &&
+            searchQuery.trim().equals(activeLiveSearchQuery.trim(), ignoreCase = true)
+
+    /**
+     * Pusat pencarian efektif (mengikuti peta yang digeser, pencarian terakhir, atau lokasi pengguna).
+     */
+    val effectiveSearchCenterLat: Double
+        get() = pendingMapCenterLat ?: lastSearchedLat ?: userLocation.latitude
+
+    val effectiveSearchCenterLon: Double
+        get() = pendingMapCenterLon ?: lastSearchedLon ?: userLocation.longitude
+
+    /**
      * Daftar lapangan hasil penyaringan kategori dan kata kunci pencarian.
+     * Ketika hasil sedang berasal dari Live Search yang sama persis dengan [searchQuery],
+     * hasil langsung ditampilkan tanpa membuang kecocokan multi-kata dari Photon/Nominatim.
      */
     val filteredVenues: List<SportVenue>
         get() {
             val normalizedQuery = searchQuery.trim().lowercase()
+            val skipLocalTextFilter = isShowingLiveSearchResults
+
             return venues.filter { venue ->
                 val matchesCategory = selectedCategory == VenueCategory.ALL ||
                     venue.category == selectedCategory
-                val matchesQuery = normalizedQuery.isBlank() ||
+                val matchesQuery = skipLocalTextFilter ||
+                    normalizedQuery.isBlank() ||
                     venue.name.lowercase().contains(normalizedQuery) ||
                     venue.address.lowercase().contains(normalizedQuery) ||
                     venue.sportType.lowercase().contains(normalizedQuery) ||

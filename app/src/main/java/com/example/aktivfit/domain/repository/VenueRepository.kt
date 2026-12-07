@@ -14,8 +14,8 @@ data class VenueSearchResult(
 )
 
 /**
- * Kontrak repository untuk pencarian lapangan olahraga terdekat (Overpass API)
- * dan kalkulasi rute menuju lapangan (OSRM Routing API).
+ * Kontrak repository untuk pencarian lapangan olahraga Hybrid (Firestore `venues` +
+ * Overpass API + Photon API + Nominatim OSM) dan kalkulasi rute menuju lapangan (OSRM Routing API).
  */
 interface VenueRepository {
 
@@ -23,6 +23,18 @@ interface VenueRepository {
         latitude: Double,
         longitude: Double,
         radiusMeters: Int = 5000,
+        distanceOriginLat: Double = latitude,
+        distanceOriginLon: Double = longitude
+    ): VenueSearchResult
+
+    /**
+     * Pencarian aktif (Live Search) saat pengguna menekan aksi Search pada kotak pencarian.
+     * Menggabungkan hasil nyata dari Firestore `venues`, Photon API, dan Nominatim OSM.
+     */
+    suspend fun searchVenuesByQuery(
+        query: String,
+        latitude: Double,
+        longitude: Double,
         distanceOriginLat: Double = latitude,
         distanceOriginLon: Double = longitude
     ): VenueSearchResult

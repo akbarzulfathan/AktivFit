@@ -2,6 +2,9 @@ package com.example.aktivfit.data.repository
 
 import android.location.Location
 import android.util.Log
+import com.example.aktivfit.data.remote.FirestoreVenueDataSource
+import com.example.aktivfit.data.remote.NominatimApiService
+import com.example.aktivfit.data.remote.NominatimPlace
 import com.example.aktivfit.data.remote.OsrmApiService
 import com.example.aktivfit.data.remote.OverpassApiService
 import com.example.aktivfit.data.remote.OverpassElement
@@ -9,6 +12,7 @@ import com.example.aktivfit.data.remote.OverpassResponse
 import com.example.aktivfit.data.remote.PhotonApiService
 import com.example.aktivfit.data.remote.PhotonFeature
 import com.example.aktivfit.data.remote.PhotonProperties
+import com.example.aktivfit.domain.model.AdminVenue
 import com.example.aktivfit.domain.model.RoutePoint
 import com.example.aktivfit.domain.model.SportVenue
 import com.example.aktivfit.domain.model.VenueCategory
@@ -22,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
 import java.util.Locale
 import kotlin.math.atan2
@@ -31,17 +36,20 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Implementasi [VenueRepository] berbasis ekosistem 100% gratis OpenStreetMap tanpa data fiktif:
- * 1. Overpass API dengan 3 mirror andal (`overpass-api.de`, `overpass.private.coffee`,
- *    `maps.mail.ru`) dan query cepat tanpa flag regex `,i`.
- * 2. Fallback otomatis ke Photon API (`https://photon.komoot.io/api/`) untuk data nyata OSM
- *    apabila seluruh mirror Overpass sedang sibuk/timeout/429.
- * 3. OSRM Routing API untuk menghitung jalur, jarak, dan estimasi waktu tempuh.
+ * Implementasi Hybrid [VenueRepository] 100% gratis tanpa Google Maps API Key & tanpa data fiktif:
+ * 1. Cloud Firestore koleksi `venues` (data nyata kurasi Admin, radius 25 km, timeout singkat + `runCatching`).
+ * 2. Overpass API dengan 3 mirror andal (`overpass-api.de`, `overpass.private.coffee`, `maps.mail.ru`).
+ * 3. Photon API (`https://photon.komoot.io/api/`) sebagai fallback otomatis baik saat Overpass gagal
+ *    maupun saat Overpass mengembalikan hasil kosong (`emptyList()`), serta untuk Live Search.
+ * 4. Nominatim OSM (`https://nominatim.openstreetmap.org/search`) KHUSUS saat pengguna menekan aksi Search.
+ * 5. OSRM Routing API untuk menghitung jalur, jarak, dan estimasi waktu tempuh.
  */
 class OsmVenueRepository(
     private val overpassApiService: OverpassApiService,
     private val photonApiService: PhotonApiService,
-    private val osrmApiService: OsrmApiService
+    private val nominatimApiService: NominatimApiService,
+    private val osrmApiService: OsrmApiService,
+    private val firestoreVenueDataSource: FirestoreVenueDataSource
 ) : VenueRepository {
 
     override suspend fun getNearbyVenues(
@@ -58,48 +66,66 @@ class OsmVenueRepository(
             radiusMeters = safeRadius
         )
 
-        val overpassResponse = executeOverpassWithMirrorFallback(query)
-        if (overpassResponse != null) {
-            val mappedVenues = mapOverpassElementsToVenues(
-                elements = overpassResponse.elements.orEmpty(),
-                distanceOriginLat = distanceOriginLat,
-                distanceOriginLon = distanceOriginLon
-            )
-            return@withContext if (mappedVenues.isNotEmpty()) {
-                VenueSearchResult(
-                    venues = mappedVenues,
-                    infoMessage = null,
-                    errorMessage = null
-                )
-            } else {
-                VenueSearchResult(
-                    venues = emptyList(),
-                    infoMessage = EMPTY_AREA_FRIENDLY_MESSAGE,
-                    errorMessage = null
-                )
-            }
+        val (firestoreOutcome, overpassResponse) = coroutineScope {
+            val firestoreDeferred = async { fetchFirestoreVenuesSafely() }
+            val overpassDeferred = async { executeOverpassWithMirrorFallback(query) }
+            firestoreDeferred.await() to overpassDeferred.await()
         }
 
-        // Semua mirror Overpass gagal/timeout/429 -> fallback otomatis ke data nyata Photon (OSM)
-        Log.w(
-            LOG_TAG,
-            "All Overpass mirrors failed; falling back to Photon OSM API around lat=$latitude, lon=$longitude"
-        )
-        val photonOutcome = executePhotonFallback(
+        val firestoreVenues = mapFirestoreVenuesWithinRadius(
+            venues = firestoreOutcome.venues,
             searchLat = latitude,
             searchLon = longitude,
+            maxRadiusMeters = FIRESTORE_MAX_RADIUS_METERS,
             distanceOriginLat = distanceOriginLat,
             distanceOriginLon = distanceOriginLon
         )
 
+        val overpassVenues = if (overpassResponse != null) {
+            mapOverpassElementsToVenues(
+                elements = overpassResponse.elements.orEmpty(),
+                distanceOriginLat = distanceOriginLat,
+                distanceOriginLon = distanceOriginLon
+            )
+        } else {
+            emptyList()
+        }
+
+        // Jalankan fallback Photon baik saat semua mirror Overpass gagal MAUPUN saat hasil Overpass kosong
+        val photonOutcome = if (overpassResponse == null || overpassVenues.isEmpty()) {
+            logWarn(
+                if (overpassResponse == null) {
+                    "All Overpass mirrors failed; falling back to Photon OSM API around lat=$latitude, lon=$longitude"
+                } else {
+                    "Overpass returned 0 sport venues; running Photon fallback around lat=$latitude, lon=$longitude"
+                }
+            )
+            executePhotonFallback(
+                searchLat = latitude,
+                searchLon = longitude,
+                distanceOriginLat = distanceOriginLat,
+                distanceOriginLon = distanceOriginLon
+            )
+        } else {
+            PhotonFallbackOutcome(venues = emptyList(), anyRequestSucceeded = false)
+        }
+
+        val mergedVenues = mergeAndDeduplicateVenues(
+            prioritizedGroups = listOf(firestoreVenues, overpassVenues, photonOutcome.venues)
+        )
+
+        val anySourceSucceeded = firestoreOutcome.succeeded ||
+            overpassResponse != null ||
+            photonOutcome.anyRequestSucceeded
+
         when {
-            photonOutcome.venues.isNotEmpty() -> VenueSearchResult(
-                venues = photonOutcome.venues,
+            mergedVenues.isNotEmpty() -> VenueSearchResult(
+                venues = mergedVenues,
                 infoMessage = null,
                 errorMessage = null
             )
 
-            photonOutcome.anyRequestSucceeded -> VenueSearchResult(
+            anySourceSucceeded -> VenueSearchResult(
                 venues = emptyList(),
                 infoMessage = EMPTY_AREA_FRIENDLY_MESSAGE,
                 errorMessage = null
@@ -108,6 +134,93 @@ class OsmVenueRepository(
             else -> VenueSearchResult(
                 venues = emptyList(),
                 errorMessage = "Server OpenStreetMap sedang sibuk atau koneksi terbatas. Geser peta atau coba ketuk 'Telusuri area ini' kembali."
+            )
+        }
+    }
+
+    override suspend fun searchVenuesByQuery(
+        query: String,
+        latitude: Double,
+        longitude: Double,
+        distanceOriginLat: Double,
+        distanceOriginLon: Double
+    ): VenueSearchResult = withContext(Dispatchers.IO) {
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isBlank()) {
+            return@withContext getNearbyVenues(
+                latitude = latitude,
+                longitude = longitude,
+                radiusMeters = MAX_SEARCH_RADIUS_METERS,
+                distanceOriginLat = distanceOriginLat,
+                distanceOriginLon = distanceOriginLon
+            )
+        }
+
+        val viewbox = buildNominatimViewbox(latitude = latitude, longitude = longitude)
+
+        val (firestoreOutcome, photonOutcome, nominatimOutcome) = coroutineScope {
+            val firestoreDeferred = async { fetchFirestoreVenuesSafely() }
+            val photonDeferred = async {
+                executePhotonLiveSearch(
+                    query = trimmedQuery,
+                    searchLat = latitude,
+                    searchLon = longitude,
+                    distanceOriginLat = distanceOriginLat,
+                    distanceOriginLon = distanceOriginLon
+                )
+            }
+            val nominatimDeferred = async {
+                executeNominatimLiveSearch(
+                    query = trimmedQuery,
+                    viewbox = viewbox,
+                    searchLat = latitude,
+                    searchLon = longitude,
+                    distanceOriginLat = distanceOriginLat,
+                    distanceOriginLon = distanceOriginLon
+                )
+            }
+            Triple(
+                firestoreDeferred.await(),
+                photonDeferred.await(),
+                nominatimDeferred.await()
+            )
+        }
+
+        val firestoreVenues = mapFirestoreVenuesMatchingQuery(
+            venues = firestoreOutcome.venues,
+            query = trimmedQuery,
+            distanceOriginLat = distanceOriginLat,
+            distanceOriginLon = distanceOriginLon
+        )
+
+        val mergedVenues = mergeAndDeduplicateVenues(
+            prioritizedGroups = listOf(
+                firestoreVenues,
+                photonOutcome.venues,
+                nominatimOutcome.venues
+            )
+        )
+
+        val anySourceSucceeded = firestoreOutcome.succeeded ||
+            photonOutcome.anyRequestSucceeded ||
+            nominatimOutcome.succeeded
+
+        when {
+            mergedVenues.isNotEmpty() -> VenueSearchResult(
+                venues = mergedVenues,
+                infoMessage = null,
+                errorMessage = null
+            )
+
+            anySourceSucceeded -> VenueSearchResult(
+                venues = emptyList(),
+                infoMessage = "Belum ditemukan hasil untuk \"$trimmedQuery\" di area peta ini. Coba kata kunci lain atau cari di Google Maps.",
+                errorMessage = null
+            )
+
+            else -> VenueSearchResult(
+                venues = emptyList(),
+                errorMessage = "Pencarian online sedang terkendala jaringan. Coba lagi atau gunakan tombol 'Cari di Google Maps'."
             )
         }
     }
@@ -174,6 +287,181 @@ class OsmVenueRepository(
     }
 
     /**
+     * Memuat seluruh dokumen koleksi Firestore `venues` dengan pengaman `runCatching` + timeout
+     * singkat (`7 detik`) agar saat offline atau aturan Firestore belum diperbarui,
+     * pencarian Overpass/Photon/Nominatim tetap berjalan normal tanpa error.
+     */
+    private suspend fun fetchFirestoreVenuesSafely(): FirestoreFetchOutcome {
+        return try {
+            val loaded = withTimeoutOrNull(kotlin.time.Duration.parse("${FIRESTORE_TIMEOUT_MS}ms")) {
+                runCatching { firestoreVenueDataSource.fetchAllVenues() }
+            }
+            when {
+                loaded == null -> {
+                    logWarn("Firestore venues fetch timed out after ${FIRESTORE_TIMEOUT_MS}ms; continuing with OSM sources")
+                    FirestoreFetchOutcome(venues = emptyList(), succeeded = false)
+                }
+
+                loaded.isSuccess -> FirestoreFetchOutcome(
+                    venues = loaded.getOrDefault(emptyList()),
+                    succeeded = true
+                )
+
+                else -> {
+                    val ex = loaded.exceptionOrNull()
+                    if (ex is CancellationException) throw ex
+                    logWarn("Firestore venues fetch failed: ${ex?.javaClass?.simpleName} - ${ex?.message}")
+                    FirestoreFetchOutcome(venues = emptyList(), succeeded = false)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logWarn("Firestore venues unexpected error: ${e.javaClass.simpleName} - ${e.message}")
+            FirestoreFetchOutcome(venues = emptyList(), succeeded = false)
+        }
+    }
+
+    private fun mapFirestoreVenuesWithinRadius(
+        venues: List<AdminVenue>,
+        searchLat: Double,
+        searchLon: Double,
+        maxRadiusMeters: Double,
+        distanceOriginLat: Double,
+        distanceOriginLon: Double
+    ): List<SportVenue> {
+        return venues.mapNotNull { item ->
+            if (!item.latitude.isFinite() || !item.longitude.isFinite()) return@mapNotNull null
+            if (item.name.isBlank()) return@mapNotNull null
+
+            val distanceFromSearch = computeDistanceMeters(
+                startLat = searchLat,
+                startLon = searchLon,
+                endLat = item.latitude,
+                endLon = item.longitude
+            )
+            if (distanceFromSearch > maxRadiusMeters) return@mapNotNull null
+
+            item.toSportVenue(
+                distanceOriginLat = distanceOriginLat,
+                distanceOriginLon = distanceOriginLon
+            )
+        }
+    }
+
+    private fun mapFirestoreVenuesMatchingQuery(
+        venues: List<AdminVenue>,
+        query: String,
+        distanceOriginLat: Double,
+        distanceOriginLon: Double
+    ): List<SportVenue> {
+        val normalizedQuery = query.trim().lowercase(Locale.ROOT)
+        val tokens = normalizedQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
+
+        return venues.mapNotNull { item ->
+            if (!item.latitude.isFinite() || !item.longitude.isFinite()) return@mapNotNull null
+            if (item.name.isBlank()) return@mapNotNull null
+
+            val searchable = listOf(
+                item.name,
+                item.address,
+                item.sportType,
+                item.category.name,
+                item.category.displayName,
+                item.category.shortLabel
+            ).joinToString(" ").lowercase(Locale.ROOT)
+
+            val matches = searchable.contains(normalizedQuery) ||
+                (tokens.isNotEmpty() && tokens.all { token -> searchable.contains(token) })
+            if (!matches) return@mapNotNull null
+
+            item.toSportVenue(
+                distanceOriginLat = distanceOriginLat,
+                distanceOriginLon = distanceOriginLon
+            )
+        }
+    }
+
+    private fun AdminVenue.toSportVenue(
+        distanceOriginLat: Double,
+        distanceOriginLon: Double
+    ): SportVenue {
+        val resolvedCategory = if (category == VenueCategory.ALL) VenueCategory.FUTSAL else category
+        val distanceFromOrigin = computeDistanceMeters(
+            startLat = distanceOriginLat,
+            startLon = distanceOriginLon,
+            endLat = latitude,
+            endLon = longitude
+        )
+        return SportVenue(
+            id = "firestore_${id.ifBlank { "${name.hashCode()}_${(latitude * 10000).toInt()}" }}",
+            name = name.trim(),
+            category = resolvedCategory,
+            latitude = latitude,
+            longitude = longitude,
+            address = address.trim().ifBlank { "Alamat terverifikasi Admin AktivFit" },
+            sportType = sportType.trim().ifBlank { resolvedCategory.displayName },
+            distanceMeters = distanceFromOrigin,
+            isOpenHint = isOpenHint.trim().ifBlank { "Jam operasional mengikuti lokasi" },
+            source = VenueSource.FIRESTORE
+        )
+    }
+
+    /**
+     * Menggabungkan daftar venue dari beberapa sumber sesuai prioritas
+     * (Firestore > Overpass > Photon > Nominatim), melakukan deduplikasi lintas sumber
+     * (nama ternormalisasi + jarak < 100 m, atau lokasi sangat berdekatan < 30 m),
+     * dan mengurutkan berdasarkan jarak terdekat.
+     */
+    private fun mergeAndDeduplicateVenues(
+        prioritizedGroups: List<List<SportVenue>>
+    ): List<SportVenue> {
+        val uniqueVenues = mutableListOf<SportVenue>()
+        val seenIds = HashSet<String>()
+
+        for (group in prioritizedGroups) {
+            for (candidate in group) {
+                if (!seenIds.add(candidate.id)) continue
+                val candidateNormName = normalizeVenueName(candidate.name)
+
+                val isDuplicate = uniqueVenues.any { existing ->
+                    val distance = computeDistanceMeters(
+                        startLat = existing.latitude,
+                        startLon = existing.longitude,
+                        endLat = candidate.latitude,
+                        endLon = candidate.longitude
+                    )
+                    val existingNormName = normalizeVenueName(existing.name)
+                    val sameNormalizedName = candidateNormName.isNotEmpty() &&
+                        existingNormName == candidateNormName
+                    val similarName = sameNormalizedName ||
+                        (candidateNormName.length >= 5 && existingNormName.length >= 5 &&
+                            (candidateNormName.contains(existingNormName) ||
+                                existingNormName.contains(candidateNormName)))
+
+                    (similarName && distance < CROSS_SOURCE_DEDUP_NAME_RADIUS_METERS) ||
+                        (distance < CROSS_SOURCE_DEDUP_STRICT_RADIUS_METERS &&
+                            existing.category == candidate.category)
+                }
+
+                if (!isDuplicate) {
+                    uniqueVenues.add(candidate)
+                }
+            }
+        }
+
+        return uniqueVenues.sortedBy { it.distanceMeters }
+    }
+
+    private fun normalizeVenueName(name: String): String {
+        return name
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    /**
      * Mencoba daftar mirror Overpass API secara berurutan dan mencatat detail error sebenarnya
      * ke Logcat (`AktivFitOverpass`) agar status HTTP 400/429/504 atau kesalahan jaringan terlihat jelas.
      */
@@ -184,21 +472,18 @@ class OsmVenueRepository(
                     url = endpoint,
                     query = query
                 )
-                Log.w(
-                    LOG_TAG,
+                logWarn(
                     "Overpass success on $endpoint -> elements=${response.elements?.size ?: 0}"
                 )
                 return response
             } catch (ce: CancellationException) {
                 throw ce
             } catch (httpEx: HttpException) {
-                Log.w(
-                    LOG_TAG,
+                logWarn(
                     "Overpass HTTP error on $endpoint: code=${httpEx.code()} message=${httpEx.message()}"
                 )
             } catch (e: Exception) {
-                Log.w(
-                    LOG_TAG,
+                logWarn(
                     "Overpass failure on $endpoint: ${e.javaClass.simpleName} - ${e.message}"
                 )
             }
@@ -234,14 +519,12 @@ class OsmVenueRepository(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (httpEx: HttpException) {
-                    Log.w(
-                        LOG_TAG,
+                    logWarn(
                         "Photon HTTP error (q=$keyword): code=${httpEx.code()} message=${httpEx.message()}"
                     )
                     PhotonKeywordResult(keyword = keyword, succeeded = false, features = emptyList())
                 } catch (e: Exception) {
-                    Log.w(
-                        LOG_TAG,
+                    logWarn(
                         "Photon failure (q=$keyword): ${e.javaClass.simpleName} - ${e.message}"
                     )
                     PhotonKeywordResult(keyword = keyword, succeeded = false, features = emptyList())
@@ -256,12 +539,13 @@ class OsmVenueRepository(
             features = allFeatures,
             searchLat = searchLat,
             searchLon = searchLon,
+            maxRadiusMeters = PHOTON_MAX_RADIUS_METERS,
             distanceOriginLat = distanceOriginLat,
-            distanceOriginLon = distanceOriginLon
+            distanceOriginLon = distanceOriginLon,
+            isExplicitUserQuery = false
         )
 
-        Log.w(
-            LOG_TAG,
+        logWarn(
             "Photon fallback finished: anySucceeded=$anySucceeded rawFeatures=${allFeatures.size} filteredVenues=${mapped.size}"
         )
 
@@ -271,12 +555,183 @@ class OsmVenueRepository(
         )
     }
 
-    private fun mapPhotonFeaturesToVenues(
-        features: List<PhotonFeature>,
+    private suspend fun executePhotonLiveSearch(
+        query: String,
         searchLat: Double,
         searchLon: Double,
         distanceOriginLat: Double,
         distanceOriginLon: Double
+    ): PhotonFallbackOutcome {
+        return try {
+            val response = photonApiService.searchNearbyPlaces(
+                query = query,
+                latitude = searchLat,
+                longitude = searchLon,
+                limit = PHOTON_LIMIT_PER_KEYWORD
+            )
+            val mapped = mapPhotonFeaturesToVenues(
+                features = response.features.orEmpty(),
+                searchLat = searchLat,
+                searchLon = searchLon,
+                maxRadiusMeters = LIVE_SEARCH_MAX_RADIUS_METERS,
+                distanceOriginLat = distanceOriginLat,
+                distanceOriginLon = distanceOriginLon,
+                isExplicitUserQuery = true
+            )
+            PhotonFallbackOutcome(venues = mapped, anyRequestSucceeded = true)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (httpEx: HttpException) {
+            logWarn("Photon live search HTTP error (q=$query): code=${httpEx.code()}")
+            PhotonFallbackOutcome(venues = emptyList(), anyRequestSucceeded = false)
+        } catch (e: Exception) {
+            logWarn("Photon live search error (q=$query): ${e.javaClass.simpleName} - ${e.message}")
+            PhotonFallbackOutcome(venues = emptyList(), anyRequestSucceeded = false)
+        }
+    }
+
+    private suspend fun executeNominatimLiveSearch(
+        query: String,
+        viewbox: String,
+        searchLat: Double,
+        searchLon: Double,
+        distanceOriginLat: Double,
+        distanceOriginLon: Double
+    ): NominatimSearchOutcome {
+        return try {
+            val places = nominatimApiService.searchPlaces(
+                format = "json",
+                query = query,
+                viewbox = viewbox,
+                bounded = 1,
+                limit = NOMINATIM_LIMIT
+            )
+            val mapped = mapNominatimPlacesToVenues(
+                places = places,
+                searchLat = searchLat,
+                searchLon = searchLon,
+                distanceOriginLat = distanceOriginLat,
+                distanceOriginLon = distanceOriginLon
+            )
+            logWarn(
+                "Nominatim live search (q=$query) raw=${places.size} mapped=${mapped.size}"
+            )
+            NominatimSearchOutcome(venues = mapped, succeeded = true)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (httpEx: HttpException) {
+            logWarn("Nominatim HTTP error (q=$query): code=${httpEx.code()} message=${httpEx.message()}")
+            NominatimSearchOutcome(venues = emptyList(), succeeded = false)
+        } catch (e: Exception) {
+            logWarn("Nominatim failure (q=$query): ${e.javaClass.simpleName} - ${e.message}")
+            NominatimSearchOutcome(venues = emptyList(), succeeded = false)
+        }
+    }
+
+    private fun buildNominatimViewbox(latitude: Double, longitude: Double): String {
+        val deltaLat = NOMINATIM_VIEWBOX_DELTA_LAT
+        val cosLat = cos(Math.toRadians(latitude)).coerceAtLeast(0.2)
+        val deltaLon = deltaLat / cosLat
+
+        val left = (longitude - deltaLon).coerceIn(-180.0, 180.0)
+        val right = (longitude + deltaLon).coerceIn(-180.0, 180.0)
+        val top = (latitude + deltaLat).coerceIn(-90.0, 90.0)
+        val bottom = (latitude - deltaLat).coerceIn(-90.0, 90.0)
+
+        return String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", left, top, right, bottom)
+    }
+
+    private fun mapNominatimPlacesToVenues(
+        places: List<NominatimPlace>,
+        searchLat: Double,
+        searchLon: Double,
+        distanceOriginLat: Double,
+        distanceOriginLon: Double
+    ): List<SportVenue> {
+        val seenIds = HashSet<String>()
+        val venues = mutableListOf<SportVenue>()
+
+        for (place in places) {
+            val lat = place.lat?.trim()?.toDoubleOrNull() ?: continue
+            val lon = place.lon?.trim()?.toDoubleOrNull() ?: continue
+            if (!lat.isFinite() || !lon.isFinite()) continue
+            if (lat !in -90.0..90.0 || lon !in -180.0..180.0) continue
+
+            val distanceFromSearch = computeDistanceMeters(searchLat, searchLon, lat, lon)
+            if (distanceFromSearch > LIVE_SEARCH_MAX_RADIUS_METERS) continue
+
+            val osmClass = place.osmClass?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val osmTypeTag = place.osmTypeTag?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val hasDirectSportTag = osmClass == "sport" ||
+                (osmClass == "leisure" && osmTypeTag in VALID_SPORT_LEISURE_TAGS)
+
+            if (osmClass in EXCLUDED_NOMINATIM_CLASSES && !hasDirectSportTag) continue
+
+            val resolvedName = place.name?.trim()?.takeIf { it.isNotBlank() }
+                ?: place.displayName
+                    ?.split(',')
+                    ?.firstOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                ?: continue
+
+            val dedupKey = when {
+                place.osmId != null && place.osmId != 0L ->
+                    "${place.osmType.orEmpty().lowercase(Locale.ROOT)}_${place.osmId}"
+                place.placeId != null && place.placeId != 0L ->
+                    "place_${place.placeId}"
+                else ->
+                    "${normalizeVenueName(resolvedName)}_${(lat * 10000).toInt()}_${(lon * 10000).toInt()}"
+            }
+            if (!seenIds.add(dedupKey)) continue
+
+            val sportTag = if (osmClass == "sport") osmTypeTag else ""
+            val leisureTag = if (osmClass == "leisure") osmTypeTag else ""
+            val category = classifyVenueCategory(
+                name = resolvedName,
+                sportTag = sportTag,
+                leisureTag = leisureTag
+            )
+            val distanceFromOrigin = computeDistanceMeters(
+                startLat = distanceOriginLat,
+                startLon = distanceOriginLon,
+                endLat = lat,
+                endLon = lon
+            )
+
+            venues.add(
+                SportVenue(
+                    id = "nominatim_$dedupKey",
+                    name = resolvedName,
+                    category = category,
+                    latitude = lat,
+                    longitude = lon,
+                    address = place.displayName?.trim()?.takeIf { it.isNotBlank() }
+                        ?: "Data alamat belum lengkap di OpenStreetMap",
+                    sportType = resolveSportTypeLabel(
+                        category = category,
+                        name = resolvedName,
+                        sportTag = sportTag,
+                        leisureTag = leisureTag
+                    ),
+                    distanceMeters = distanceFromOrigin,
+                    isOpenHint = "Jam operasional mengikuti lokasi",
+                    source = VenueSource.OSM
+                )
+            )
+        }
+
+        return venues.sortedBy { it.distanceMeters }
+    }
+
+    private fun mapPhotonFeaturesToVenues(
+        features: List<PhotonFeature>,
+        searchLat: Double,
+        searchLon: Double,
+        maxRadiusMeters: Double,
+        distanceOriginLat: Double,
+        distanceOriginLon: Double,
+        isExplicitUserQuery: Boolean
     ): List<SportVenue> {
         val seenOsmIds = HashSet<String>()
         val uniqueVenues = mutableListOf<SportVenue>()
@@ -288,15 +743,14 @@ class OsmVenueRepository(
             val lat = coords[1]
             if (!lat.isFinite() || !lon.isFinite()) continue
 
-            // Filter ketat dalam radius maksimal 15 km dari titik pencarian
             val distanceFromSearch = computeDistanceMeters(searchLat, searchLon, lat, lon)
-            if (distanceFromSearch > PHOTON_MAX_RADIUS_METERS) continue
+            if (distanceFromSearch > maxRadiusMeters) continue
 
             val props = feature.properties ?: continue
             val rawName = props.name?.trim().orEmpty()
             if (rawName.isBlank()) continue
 
-            if (!isRelevantPhotonFeature(props, rawName)) continue
+            if (!isRelevantPhotonFeature(props, rawName, isExplicitUserQuery)) continue
 
             val osmKey = props.osmKey?.trim()?.lowercase(Locale.ROOT).orEmpty()
             val osmValue = props.osmValue?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -310,14 +764,15 @@ class OsmVenueRepository(
             }
             if (osmDedupKey.isNotBlank() && !seenOsmIds.add(osmDedupKey)) continue
 
+            val normRawName = normalizeVenueName(rawName)
             val isSpatialDuplicate = uniqueVenues.any { existing ->
-                val sameName = existing.name.equals(rawName, ignoreCase = true)
+                val sameName = normalizeVenueName(existing.name) == normRawName
                 val veryClose = computeDistanceMeters(
                     existing.latitude,
                     existing.longitude,
                     lat,
                     lon
-                ) < 40.0
+                ) < CROSS_SOURCE_DEDUP_NAME_RADIUS_METERS
                 sameName && veryClose
             }
             if (isSpatialDuplicate) continue
@@ -335,7 +790,7 @@ class OsmVenueRepository(
             )
 
             val idSuffix = osmDedupKey.ifBlank {
-                "${rawName.lowercase(Locale.ROOT).hashCode()}_${(lat * 10000).toInt()}_${(lon * 10000).toInt()}"
+                "${normRawName.hashCode()}_${(lat * 10000).toInt()}_${(lon * 10000).toInt()}"
             }
 
             uniqueVenues.add(
@@ -364,7 +819,8 @@ class OsmVenueRepository(
 
     private fun isRelevantPhotonFeature(
         props: PhotonProperties,
-        name: String
+        name: String,
+        isExplicitUserQuery: Boolean
     ): Boolean {
         val osmKey = props.osmKey?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val osmValue = props.osmValue?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -393,6 +849,10 @@ class OsmVenueRepository(
             ) {
                 return false
             }
+        }
+
+        if (isExplicitUserQuery) {
+            return true
         }
 
         return hasDirectSportTag || PHOTON_RELEVANT_NAME_HINTS.any { hint -> hint in nameLower }
@@ -500,15 +960,17 @@ class OsmVenueRepository(
 
         val uniqueVenues = mutableListOf<SportVenue>()
         for (candidate in sortedCandidates) {
+            val candidateNorm = normalizeVenueName(candidate.venue.name)
             val isSpatialDuplicate = uniqueVenues.any { existing ->
-                val sameName = existing.name.equals(candidate.venue.name, ignoreCase = true)
-                val veryClose = computeDistanceMeters(
+                val sameName = normalizeVenueName(existing.name) == candidateNorm
+                val dist = computeDistanceMeters(
                     existing.latitude,
                     existing.longitude,
                     candidate.venue.latitude,
                     candidate.venue.longitude
-                ) < 30.0
-                (sameName && veryClose) || (!candidate.hasExplicitName && veryClose)
+                )
+                (sameName && dist < CROSS_SOURCE_DEDUP_NAME_RADIUS_METERS) ||
+                    (!candidate.hasExplicitName && dist < CROSS_SOURCE_DEDUP_STRICT_RADIUS_METERS)
             }
             if (!isSpatialDuplicate) {
                 uniqueVenues.add(candidate.venue)
@@ -771,9 +1233,18 @@ class OsmVenueRepository(
         return (distanceMeters / 7.8).coerceAtLeast(60.0)
     }
 
+    private fun logWarn(message: String) {
+        runCatching { Log.w(LOG_TAG, message) }
+    }
+
     private data class CandidateVenue(
         val venue: SportVenue,
         val hasExplicitName: Boolean
+    )
+
+    private data class FirestoreFetchOutcome(
+        val venues: List<AdminVenue>,
+        val succeeded: Boolean
     )
 
     private data class PhotonKeywordResult(
@@ -787,12 +1258,24 @@ class OsmVenueRepository(
         val anyRequestSucceeded: Boolean
     )
 
+    private data class NominatimSearchOutcome(
+        val venues: List<SportVenue>,
+        val succeeded: Boolean
+    )
+
     companion object {
         private const val LOG_TAG = "AktivFitOverpass"
+        private const val FIRESTORE_TIMEOUT_MS = 7_000L
+        private const val FIRESTORE_MAX_RADIUS_METERS = 25_000.0
         private const val MIN_SEARCH_RADIUS_METERS = 3000
         private const val MAX_SEARCH_RADIUS_METERS = 5_000
         private const val PHOTON_MAX_RADIUS_METERS = 15_000.0
+        private const val LIVE_SEARCH_MAX_RADIUS_METERS = 25_000.0
         private const val PHOTON_LIMIT_PER_KEYWORD = 15
+        private const val NOMINATIM_LIMIT = 10
+        private const val NOMINATIM_VIEWBOX_DELTA_LAT = 0.225
+        private const val CROSS_SOURCE_DEDUP_NAME_RADIUS_METERS = 100.0
+        private const val CROSS_SOURCE_DEDUP_STRICT_RADIUS_METERS = 30.0
 
         private val OVERPASS_ENDPOINTS = listOf(
             "https://overpass-api.de/api/interpreter",
@@ -839,8 +1322,16 @@ class OsmVenueRepository(
             "office"
         )
 
+        private val EXCLUDED_NOMINATIM_CLASSES = setOf(
+            "highway",
+            "railway",
+            "boundary",
+            "waterway",
+            "place"
+        )
+
         const val EMPTY_AREA_FRIENDLY_MESSAGE =
-            "Belum ada fasilitas olahraga terdata di area ini. Geser peta ke pusat kota terdekat lalu ketuk 'Telusuri area ini'."
+            "Belum ada fasilitas olahraga terdata di area ini. Geser peta ke pusat kota terdekat lalu ketuk 'Telusuri area ini', atau cari langsung di Google Maps."
 
         private val VALID_SPORT_LEISURE_TAGS = setOf(
             "pitch",

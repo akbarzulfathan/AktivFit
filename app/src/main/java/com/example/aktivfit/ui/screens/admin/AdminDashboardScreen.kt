@@ -2,6 +2,7 @@ package com.example.aktivfit.ui.screens.admin
 
 import android.content.res.Configuration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,11 +22,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Timer
@@ -35,13 +39,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.SecondaryScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -70,8 +76,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.aktivfit.domain.model.AdminVenue
 import com.example.aktivfit.domain.model.ShopProduct
 import com.example.aktivfit.domain.model.SportItem
+import com.example.aktivfit.domain.model.VenueCategory
+import com.example.aktivfit.domain.model.VenueCoordinateParser
 import com.example.aktivfit.domain.model.WarmUpItem
 import com.example.aktivfit.ui.components.GlassCard
 import com.example.aktivfit.ui.theme.AktivFitTheme
@@ -87,6 +96,9 @@ private sealed interface AdminDeleteTarget {
         override val label: String = item.title
     }
     data class Product(val item: ShopProduct) : AdminDeleteTarget {
+        override val label: String = item.name
+    }
+    data class Venue(val item: AdminVenue) : AdminDeleteTarget {
         override val label: String = item.name
     }
 }
@@ -120,6 +132,8 @@ fun AdminDashboardScreen(
         onDeleteWarmUp = viewModel::deleteWarmUp,
         onSaveShopProduct = viewModel::saveShopProduct,
         onDeleteShopProduct = viewModel::deleteShopProduct,
+        onSaveVenue = viewModel::saveVenue,
+        onDeleteVenue = viewModel::deleteVenue,
         modifier = modifier
     )
 }
@@ -138,6 +152,8 @@ fun AdminDashboardContent(
     onDeleteWarmUp: (String) -> Unit,
     onSaveShopProduct: (ShopProduct) -> Unit,
     onDeleteShopProduct: (String) -> Unit,
+    onSaveVenue: (AdminVenue) -> Unit,
+    onDeleteVenue: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val extendedColors = AktivFitTheme.colors
@@ -150,6 +166,9 @@ fun AdminDashboardContent(
 
     var editingProduct by remember { mutableStateOf<ShopProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
+
+    var editingVenue by remember { mutableStateOf<AdminVenue?>(null) }
+    var showVenueDialog by remember { mutableStateOf(false) }
 
     var deleteTarget by remember { mutableStateOf<AdminDeleteTarget?>(null) }
 
@@ -188,10 +207,11 @@ fun AdminDashboardContent(
                     )
                 )
 
-                SecondaryTabRow(
+                SecondaryScrollableTabRow(
                     selectedTabIndex = uiState.selectedTab.ordinal,
                     containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = extendedColors.accentTeal
+                    contentColor = extendedColors.accentTeal,
+                    edgePadding = 12.dp
                 ) {
                     AdminTab.entries.forEach { tab ->
                         val selected = uiState.selectedTab == tab
@@ -203,6 +223,7 @@ fun AdminDashboardContent(
                                     text = tab.label,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
                                     color = if (selected) {
                                         extendedColors.accentTeal
                                     } else {
@@ -230,6 +251,10 @@ fun AdminDashboardContent(
                         AdminTab.SHOP -> {
                             editingProduct = null
                             showProductDialog = true
+                        }
+                        AdminTab.VENUES -> {
+                            editingVenue = null
+                            showVenueDialog = true
                         }
                     }
                 },
@@ -354,6 +379,40 @@ fun AdminDashboardContent(
                         }
                     }
                 }
+
+                AdminTab.VENUES -> {
+                    AdminTabSection(
+                        isLoading = uiState.isLoadingVenues,
+                        errorMessage = uiState.venuesError,
+                        isEmpty = uiState.venues.isEmpty(),
+                        emptyTitle = "Belum ada data lapangan",
+                        emptyDescription = "Tambahkan lapangan futsal, mini soccer, GOR badminton, gym, atau taman lari nyata agar langsung muncul pada peta Eksplor Lapangan.",
+                        emptyIcon = Icons.Rounded.LocationOn,
+                        onRetry = { onRetryTab(AdminTab.VENUES) }
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = 16.dp,
+                                bottom = 96.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(items = uiState.venues, key = { it.id }) { venue ->
+                                VenueAdminCard(
+                                    item = venue,
+                                    onEdit = {
+                                        editingVenue = venue
+                                        showVenueDialog = true
+                                    },
+                                    onDelete = { deleteTarget = AdminDeleteTarget.Venue(venue) }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -391,6 +450,17 @@ fun AdminDashboardContent(
         )
     }
 
+    if (showVenueDialog) {
+        VenueFormDialog(
+            initial = editingVenue,
+            onDismiss = { showVenueDialog = false },
+            onSave = { item ->
+                showVenueDialog = false
+                onSaveVenue(item)
+            }
+        )
+    }
+
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
@@ -416,6 +486,7 @@ fun AdminDashboardContent(
                             is AdminDeleteTarget.Sport -> onDeleteSport(target.item.id)
                             is AdminDeleteTarget.WarmUp -> onDeleteWarmUp(target.item.id)
                             is AdminDeleteTarget.Product -> onDeleteShopProduct(target.item.id)
+                            is AdminDeleteTarget.Venue -> onDeleteVenue(target.item.id)
                         }
                         deleteTarget = null
                     },
@@ -1322,6 +1393,390 @@ private fun ShopProductFormDialog(
     )
 }
 
+@Composable
+private fun VenueAdminCard(
+    item: AdminVenue,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val extendedColors = AktivFitTheme.colors
+    val formattedCoords = remember(item.latitude, item.longitude) {
+        String.format(Locale.US, "%.5f, %.5f", item.latitude, item.longitude)
+    }
+
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = extendedColors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AdminChipBadge(text = item.category.displayName, isAccent = true)
+                    if (item.sportType.isNotBlank() &&
+                        !item.sportType.equals(item.category.displayName, ignoreCase = true)
+                    ) {
+                        AdminChipBadge(text = item.sportType, isAccent = false)
+                    }
+                }
+
+                if (item.address.isNotBlank()) {
+                    Text(
+                        text = item.address,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = extendedColors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Place,
+                        contentDescription = null,
+                        tint = extendedColors.accentTeal,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = formattedCoords,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = extendedColors.textSecondary
+                    )
+                }
+
+                if (item.isOpenHint.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccessTime,
+                            contentDescription = null,
+                            tint = extendedColors.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = item.isOpenHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extendedColors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            AdminItemActions(onEdit = onEdit, onDelete = onDelete)
+        }
+    }
+}
+
+@Composable
+private fun VenueFormDialog(
+    initial: AdminVenue?,
+    onDismiss: () -> Unit,
+    onSave: (AdminVenue) -> Unit
+) {
+    val extendedColors = AktivFitTheme.colors
+    val selectableCategories = remember {
+        VenueCategory.entries.filter { it != VenueCategory.ALL }
+    }
+
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var selectedCategory by remember {
+        mutableStateOf(
+            initial?.category?.takeIf { it != VenueCategory.ALL } ?: VenueCategory.FUTSAL
+        )
+    }
+    var sportType by remember {
+        mutableStateOf(
+            initial?.sportType?.ifBlank { selectedCategory.displayName }
+                ?: selectedCategory.displayName
+        )
+    }
+    var address by remember { mutableStateOf(initial?.address.orEmpty()) }
+    var quickCoords by remember { mutableStateOf("") }
+    var quickCoordsNotice by remember { mutableStateOf<String?>(null) }
+    var latitudeText by remember {
+        mutableStateOf(
+            initial?.let { String.format(Locale.US, "%.6f", it.latitude) }.orEmpty()
+        )
+    }
+    var longitudeText by remember {
+        mutableStateOf(
+            initial?.let { String.format(Locale.US, "%.6f", it.longitude) }.orEmpty()
+        )
+    }
+    var isOpenHint by remember {
+        mutableStateOf(initial?.isOpenHint?.ifBlank { "Buka 07.00 - 23.00" } ?: "Buka 07.00 - 23.00")
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val fieldShape = RoundedCornerShape(12.dp)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = extendedColors.accentTeal,
+        focusedLabelColor = extendedColors.accentTeal,
+        unfocusedBorderColor = extendedColors.glassBorder
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = if (initial == null) "Tambah Lapangan" else "Edit Lapangan",
+                style = MaterialTheme.typography.titleLarge,
+                color = extendedColors.textPrimary
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                errorText?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = extendedColors.heartRateRose
+                    )
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; errorText = null },
+                    label = { Text("Nama Lapangan") },
+                    placeholder = { Text("Contoh: Queen Futsal Katamso") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Kategori Lapangan",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = extendedColors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        selectableCategories.forEach { category ->
+                            val selected = category == selectedCategory
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val previousDefault = selectedCategory.displayName
+                                    selectedCategory = category
+                                    if (sportType.isBlank() || sportType == previousDefault) {
+                                        sportType = category.displayName
+                                    }
+                                    errorText = null
+                                },
+                                label = {
+                                    Text(
+                                        text = category.displayName,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = extendedColors.accentTealContainer,
+                                    selectedLabelColor = extendedColors.accentTeal
+                                )
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = sportType,
+                    onValueChange = { sportType = it },
+                    label = { Text("Jenis Olahraga") },
+                    placeholder = { Text("Contoh: Futsal, Mini Soccer, Badminton") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it; errorText = null },
+                    label = { Text("Alamat Lengkap") },
+                    placeholder = { Text("Jl. ..., Kecamatan, Kota") },
+                    minLines = 2,
+                    maxLines = 3,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = quickCoords,
+                    onValueChange = { input ->
+                        quickCoords = input
+                        errorText = null
+                        val parsed = VenueCoordinateParser.parseLatLng(input)
+                        if (parsed != null) {
+                            latitudeText = String.format(Locale.US, "%.6f", parsed.first)
+                            longitudeText = String.format(Locale.US, "%.6f", parsed.second)
+                            quickCoordsNotice = "Koordinat terisi otomatis dari Google Maps."
+                        } else {
+                            quickCoordsNotice = null
+                        }
+                    },
+                    label = { Text("Tempel Cepat (lat, lng)") },
+                    placeholder = { Text("-6.208800, 106.845600") },
+                    supportingText = {
+                        Text(
+                            text = quickCoordsNotice
+                                ?: "Salin koordinat dari Google Maps lalu tempel di sini.",
+                            color = if (quickCoordsNotice != null) {
+                                extendedColors.accentTeal
+                            } else {
+                                extendedColors.textSecondary
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = latitudeText,
+                        onValueChange = { input ->
+                            errorText = null
+                            val parsedPair = if (',' in input) {
+                                VenueCoordinateParser.parseLatLng(input)
+                            } else {
+                                null
+                            }
+                            if (parsedPair != null) {
+                                latitudeText = String.format(Locale.US, "%.6f", parsedPair.first)
+                                longitudeText = String.format(Locale.US, "%.6f", parsedPair.second)
+                                quickCoordsNotice = "Koordinat terisi otomatis."
+                            } else {
+                                latitudeText = input
+                            }
+                        },
+                        label = { Text("Latitude") },
+                        placeholder = { Text("-6.2088") },
+                        singleLine = true,
+                        shape = fieldShape,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = fieldColors,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = longitudeText,
+                        onValueChange = { longitudeText = it; errorText = null },
+                        label = { Text("Longitude") },
+                        placeholder = { Text("106.8456") },
+                        singleLine = true,
+                        shape = fieldShape,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = fieldColors,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = isOpenHint,
+                    onValueChange = { isOpenHint = it },
+                    label = { Text("Jam Operasional") },
+                    placeholder = { Text("Contoh: Buka 07.00 - 23.00") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmedName = name.trim()
+                    val trimmedAddress = address.trim()
+                    val lat = latitudeText.trim().replace(',', '.').toDoubleOrNull()
+                    val lon = longitudeText.trim().replace(',', '.').toDoubleOrNull()
+
+                    errorText = when {
+                        trimmedName.isEmpty() -> "Nama lapangan wajib diisi."
+                        trimmedAddress.isEmpty() -> "Alamat lapangan wajib diisi."
+                        lat == null || !lat.isFinite() || lat !in -90.0..90.0 ->
+                            "Latitude tidak valid (harus antara -90 sampai 90)."
+                        lon == null || !lon.isFinite() || lon !in -180.0..180.0 ->
+                            "Longitude tidak valid (harus antara -180 sampai 180)."
+                        else -> null
+                    }
+                    if (errorText == null && lat != null && lon != null) {
+                        onSave(
+                            AdminVenue(
+                                id = initial?.id.orEmpty(),
+                                name = trimmedName,
+                                category = selectedCategory,
+                                latitude = lat,
+                                longitude = lon,
+                                address = trimmedAddress,
+                                sportType = sportType.trim().ifBlank { selectedCategory.displayName },
+                                isOpenHint = isOpenHint.trim()
+                                    .ifBlank { "Jam operasional mengikuti lokasi" },
+                                createdAt = initial?.createdAt ?: 0L
+                            )
+                        )
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Text(text = "Simpan")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "Batal", color = extendedColors.textSecondary)
+            }
+        }
+    )
+}
+
 @Preview(
     name = "AdminDashboardScreen - Light",
     showBackground = true,
@@ -1333,24 +1788,18 @@ private fun AdminDashboardScreenLightPreview() {
         Surface(color = MaterialTheme.colorScheme.background) {
             AdminDashboardContent(
                 uiState = AdminUiState(
-                    selectedTab = AdminTab.SPORTS,
-                    isLoadingSports = false,
-                    sports = listOf(
-                        SportItem(
-                            id = "1",
-                            name = "Lari Pagi",
-                            category = "Kardio",
-                            caloriesPerMinute = 11,
-                            description = "Latihan daya tahan jantung dan pembakaran kalori optimal.",
-                            isOutdoor = true
-                        ),
-                        SportItem(
-                            id = "2",
-                            name = "Badminton",
-                            category = "Raket",
-                            caloriesPerMinute = 9,
-                            description = "Meningkatkan kelincahan, refleks, dan kekuatan kaki.",
-                            isOutdoor = false
+                    selectedTab = AdminTab.VENUES,
+                    isLoadingVenues = false,
+                    venues = listOf(
+                        AdminVenue(
+                            id = "v1",
+                            name = "Arena Futsal Nusantara",
+                            category = VenueCategory.FUTSAL,
+                            latitude = -6.20512,
+                            longitude = 106.84123,
+                            address = "Jl. Sudirman Kav. 18, Jakarta Pusat",
+                            sportType = "Futsal",
+                            isOpenHint = "Buka 07.00 - 23.00"
                         )
                     )
                 ),
@@ -1363,7 +1812,9 @@ private fun AdminDashboardScreenLightPreview() {
                 onSaveWarmUp = {},
                 onDeleteWarmUp = {},
                 onSaveShopProduct = {},
-                onDeleteShopProduct = {}
+                onDeleteShopProduct = {},
+                onSaveVenue = {},
+                onDeleteVenue = {}
             )
         }
     }
@@ -1402,7 +1853,9 @@ private fun AdminDashboardScreenDarkPreview() {
                 onSaveWarmUp = {},
                 onDeleteWarmUp = {},
                 onSaveShopProduct = {},
-                onDeleteShopProduct = {}
+                onDeleteShopProduct = {},
+                onSaveVenue = {},
+                onDeleteVenue = {}
             )
         }
     }

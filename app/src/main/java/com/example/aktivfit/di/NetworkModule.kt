@@ -1,11 +1,15 @@
 package com.example.aktivfit.di
 
 import com.example.aktivfit.BuildConfig
+import com.example.aktivfit.data.remote.FirebaseFirestoreVenueDataSource
+import com.example.aktivfit.data.remote.FirestoreVenueDataSource
+import com.example.aktivfit.data.remote.NominatimApiService
 import com.example.aktivfit.data.remote.OsrmApiService
 import com.example.aktivfit.data.remote.OverpassApiService
 import com.example.aktivfit.data.remote.PhotonApiService
 import com.example.aktivfit.data.repository.OsmVenueRepository
 import com.example.aktivfit.domain.repository.VenueRepository
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.gson.Gson
 import dagger.Module
 import dagger.Provides
@@ -22,6 +26,7 @@ import javax.inject.Singleton
 
 private const val OVERPASS_BASE_URL = "https://overpass-api.de/"
 private const val PHOTON_BASE_URL = "https://photon.komoot.io/"
+private const val NOMINATIM_BASE_URL = "https://nominatim.openstreetmap.org/"
 private const val OSRM_BASE_URL = "https://router.project-osrm.org/"
 private const val AKTIVFIT_USER_AGENT = "AktivFitSportTracker/1.0"
 
@@ -35,12 +40,16 @@ annotation class PhotonRetrofit
 
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
+annotation class NominatimRetrofit
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
 annotation class OsrmRetrofit
 
 /**
  * Modul Hilt untuk lapisan jaringan Retrofit & OkHttp guna mengakses
- * Overpass API (OpenStreetMap), Photon API (fallback data nyata OSM),
- * dan OSRM Routing API secara 100% gratis tanpa API Key.
+ * Overpass API, Photon API, Nominatim OSM, OSRM Routing API, serta sumber Firestore `venues`
+ * secara 100% gratis tanpa Google Maps API Key.
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -103,6 +112,20 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    @NominatimRetrofit
+    fun provideNominatimRetrofit(
+        okHttpClient: OkHttpClient,
+        gson: Gson
+    ): Retrofit {
+        return Retrofit.Builder()
+            .baseUrl(NOMINATIM_BASE_URL)
+            .client(okHttpClient)
+            .addConverterFactory(GsonConverterFactory.create(gson))
+            .build()
+    }
+
+    @Provides
+    @Singleton
     @OsrmRetrofit
     fun provideOsrmRetrofit(
         okHttpClient: OkHttpClient,
@@ -133,6 +156,14 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideNominatimApiService(
+        @NominatimRetrofit retrofit: Retrofit
+    ): NominatimApiService {
+        return retrofit.create(NominatimApiService::class.java)
+    }
+
+    @Provides
+    @Singleton
     fun provideOsrmApiService(
         @OsrmRetrofit retrofit: Retrofit
     ): OsrmApiService {
@@ -141,15 +172,27 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideFirestoreVenueDataSource(
+        firestore: FirebaseFirestore
+    ): FirestoreVenueDataSource {
+        return FirebaseFirestoreVenueDataSource(firestore = firestore)
+    }
+
+    @Provides
+    @Singleton
     fun provideVenueRepository(
         overpassApiService: OverpassApiService,
         photonApiService: PhotonApiService,
-        osrmApiService: OsrmApiService
+        nominatimApiService: NominatimApiService,
+        osrmApiService: OsrmApiService,
+        firestoreVenueDataSource: FirestoreVenueDataSource
     ): VenueRepository {
         return OsmVenueRepository(
             overpassApiService = overpassApiService,
             photonApiService = photonApiService,
-            osrmApiService = osrmApiService
+            nominatimApiService = nominatimApiService,
+            osrmApiService = osrmApiService,
+            firestoreVenueDataSource = firestoreVenueDataSource
         )
     }
 }

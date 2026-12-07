@@ -1,9 +1,12 @@
 package com.example.aktivfit.domain.model
 
 /**
- * Sumber data lapangan olahraga asli dari OpenStreetMap (Overpass API).
+ * Sumber data lapangan olahraga nyata:
+ * - [FIRESTORE]: Data terverifikasi yang dikelola Admin di Cloud Firestore (`venues`).
+ * - [OSM]: Data komunitas OpenStreetMap (Overpass / Photon / Nominatim).
  */
 enum class VenueSource(val label: String) {
+    FIRESTORE("Terverifikasi AktivFit"),
     OSM("OpenStreetMap")
 }
 
