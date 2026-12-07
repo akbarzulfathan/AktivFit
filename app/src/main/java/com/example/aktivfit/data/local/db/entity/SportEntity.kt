@@ -16,6 +16,7 @@ data class SportEntity(
     val caloriesPerMinute: Int,
     val description: String,
     val isOutdoor: Boolean,
+    val imageUrl: String = "",
     val createdAt: Long
 )
 
@@ -26,6 +27,7 @@ fun SportEntity.toDomain(): SportItem = SportItem(
     caloriesPerMinute = caloriesPerMinute,
     description = description,
     isOutdoor = isOutdoor,
+    imageUrl = imageUrl,
     createdAt = createdAt
 )
 
@@ -36,5 +38,6 @@ fun SportItem.toEntity(): SportEntity = SportEntity(
     caloriesPerMinute = caloriesPerMinute,
     description = description,
     isOutdoor = isOutdoor,
+    imageUrl = imageUrl,
     createdAt = createdAt
 )

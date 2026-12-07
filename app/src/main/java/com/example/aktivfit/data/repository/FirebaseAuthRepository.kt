@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import com.example.aktivfit.data.auth.GoogleSignInHelper
+import com.example.aktivfit.domain.model.FitnessGoalOptions
 import com.example.aktivfit.domain.model.UserProfile
 import com.example.aktivfit.domain.model.UserRole
 import com.example.aktivfit.domain.repository.AuthRepository
@@ -23,14 +24,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -67,29 +71,58 @@ class FirebaseAuthRepository @Inject constructor(
 
     /**
      * Memantau dokumen `users/{uid}` secara real-time.
-     * Apabila dokumen belum ada atau gagal dimuat sementara, tetap mengembalikan fallback [UserProfile]
-     * dari [FirebaseUser] (role default [UserRole.USER]) agar sesi tidak stuck di Checking atau kembali ke Login.
+     * - Jika dokumen eksis, deserialisasi dengan kompatibilitas penuh akun lama/Admin.
+     * - Jika snapshot berasal dari cache lokal yang belum memiliki dokumen (`!exists && isFromCache`),
+     *   tunggu respons server dengan batas waktu aman [OFFLINE_SNAPSHOT_TIMEOUT_MS] agar akun lama
+     *   tidak mengalami flicker onboarding saat login di perangkat baru maupun macet saat offline.
+     * - Jika server mengonfirmasi dokumen belum ada (`!exists && !isFromCache`), anggap pengguna baru
+     *   (`isOnboardingCompleted = false`) sehingga langsung masuk ke onboarding.
      */
     private fun observeUserDocumentWithFallback(firebaseUser: FirebaseUser): Flow<UserProfile> {
-        val fallbackProfile = firebaseUser.toFallbackUserProfile()
+        val offlineFallbackProfile = firebaseUser.toFallbackUserProfile(
+            isOnboardingCompleted = true
+        )
+        val newAccountFallbackProfile = firebaseUser.toFallbackUserProfile(
+            isOnboardingCompleted = false
+        )
+
         return callbackFlow {
+            val hasEmitted = AtomicBoolean(false)
+            val offlineTimeoutJob = launch {
+                delay(OFFLINE_SNAPSHOT_TIMEOUT_MS)
+                if (hasEmitted.compareAndSet(false, true)) {
+                    trySend(offlineFallbackProfile)
+                }
+            }
+
             val docRef = firestore.collection(USERS_COLLECTION).document(firebaseUser.uid)
             val registration = docRef.addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    trySend(fallbackProfile)
+                    offlineTimeoutJob.cancel()
+                    hasEmitted.set(true)
+                    trySend(offlineFallbackProfile)
                     return@addSnapshotListener
                 }
                 if (snapshot != null && snapshot.exists()) {
-                    trySend(snapshot.toUserProfile(fallbackProfile))
-                } else {
-                    trySend(fallbackProfile)
+                    offlineTimeoutJob.cancel()
+                    hasEmitted.set(true)
+                    trySend(snapshot.toUserProfile(offlineFallbackProfile))
+                } else if (snapshot != null && !snapshot.metadata.isFromCache) {
+                    // Server memastikan dokumen belum ada (pengguna baru mendaftar / login Google pertama kali)
+                    offlineTimeoutJob.cancel()
+                    hasEmitted.set(true)
+                    trySend(newAccountFallbackProfile)
                 }
+                // Bila snapshot != null && !exists() && isFromCache:
+                // tunggu snapshot server berikutnya atau offlineTimeoutJob bila perangkat benar-benar offline.
             }
+
             awaitClose {
+                offlineTimeoutJob.cancel()
                 registration.remove()
             }
         }.catch {
-            emit(fallbackProfile)
+            emit(offlineFallbackProfile)
         }
     }
 
@@ -135,27 +168,31 @@ class FirebaseAuthRepository @Inject constructor(
                 user.updateProfile(request).await()
             }
 
-            val defaultProfile = UserProfile(
+            val newUserProfile = UserProfile(
                 uid = user.uid,
                 name = trimmedName,
                 email = trimmedEmail,
                 photoUrl = user.photoUrl?.toString().orEmpty(),
                 role = UserRole.USER,
-                heightCm = DEFAULT_HEIGHT_CM,
-                weightKg = DEFAULT_WEIGHT_KG,
-                age = DEFAULT_AGE,
-                dailyStepTarget = DEFAULT_DAILY_STEP_TARGET,
+                gender = "",
+                age = 0,
+                weightKg = 0.0,
+                heightCm = 0.0,
+                fitnessGoal = FitnessGoalOptions.MAINTAIN_FITNESS,
+                dailyStepGoal = UserProfile.DEFAULT_DAILY_STEP_GOAL,
+                dailyCalorieGoal = UserProfile.DEFAULT_DAILY_CALORIE_GOAL,
+                isOnboardingCompleted = false,
                 createdAt = System.currentTimeMillis()
             )
 
             runCatching {
                 firestore.collection(USERS_COLLECTION)
                     .document(user.uid)
-                    .set(defaultProfile.toFirestoreMap(), SetOptions.merge())
+                    .set(newUserProfile.toFirestoreMap(), SetOptions.merge())
                     .await()
             }
 
-            Result.success(defaultProfile)
+            Result.success(newUserProfile)
         } catch (e: Exception) {
             Result.failure(Exception(mapAuthError(e)))
         }
@@ -180,7 +217,7 @@ class FirebaseAuthRepository @Inject constructor(
                     val profile = fetchOrCreateProfile(firebaseUser = user, overrideName = null)
                     Log.d(
                         GoogleSignInHelper.LOG_TAG,
-                        "[6] Firestore Profile OK (uid=${profile.uid}, role=${profile.role.name})"
+                        "[6] Firestore Profile OK (uid=${profile.uid}, role=${profile.role.name}, onboarding=${profile.isOnboardingCompleted})"
                     )
                     Result.success(profile)
                 }
@@ -204,22 +241,81 @@ class FirebaseAuthRepository @Inject constructor(
     override suspend fun updateUserProfile(
         uid: String,
         name: String,
-        heightCm: Int,
-        weightKg: Double,
+        gender: String,
         age: Int,
-        dailyStepTarget: Int
+        weightKg: Double,
+        heightCm: Double,
+        fitnessGoal: String,
+        dailyStepGoal: Int,
+        dailyCalorieGoal: Int
+    ): Result<Unit> = saveProfileFields(
+        uid = uid,
+        name = name,
+        gender = gender,
+        age = age,
+        weightKg = weightKg,
+        heightCm = heightCm,
+        fitnessGoal = fitnessGoal,
+        dailyStepGoal = dailyStepGoal,
+        dailyCalorieGoal = dailyCalorieGoal,
+        markOnboardingCompleted = false
+    )
+
+    override suspend fun completeOnboarding(
+        uid: String,
+        name: String,
+        gender: String,
+        age: Int,
+        weightKg: Double,
+        heightCm: Double,
+        fitnessGoal: String,
+        dailyStepGoal: Int,
+        dailyCalorieGoal: Int
+    ): Result<Unit> = saveProfileFields(
+        uid = uid,
+        name = name,
+        gender = gender,
+        age = age,
+        weightKg = weightKg,
+        heightCm = heightCm,
+        fitnessGoal = fitnessGoal,
+        dailyStepGoal = dailyStepGoal,
+        dailyCalorieGoal = dailyCalorieGoal,
+        markOnboardingCompleted = true
+    )
+
+    private suspend fun saveProfileFields(
+        uid: String,
+        name: String,
+        gender: String,
+        age: Int,
+        weightKg: Double,
+        heightCm: Double,
+        fitnessGoal: String,
+        dailyStepGoal: Int,
+        dailyCalorieGoal: Int,
+        markOnboardingCompleted: Boolean
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val trimmedName = name.trim()
+            val trimmedGender = gender.trim()
+            val resolvedGoal = fitnessGoal.trim().ifBlank { FitnessGoalOptions.MAINTAIN_FITNESS }
             val docRef = firestore.collection(USERS_COLLECTION).document(uid)
             val updates = mutableMapOf<String, Any>(
                 FIELD_UID to uid,
                 FIELD_NAME to trimmedName,
-                FIELD_HEIGHT_CM to heightCm,
-                FIELD_WEIGHT_KG to weightKg,
+                FIELD_GENDER to trimmedGender,
                 FIELD_AGE to age,
-                FIELD_DAILY_STEP_TARGET to dailyStepTarget
+                FIELD_WEIGHT_KG to weightKg,
+                FIELD_HEIGHT_CM to heightCm,
+                FIELD_FITNESS_GOAL to resolvedGoal,
+                FIELD_DAILY_STEP_GOAL to dailyStepGoal,
+                FIELD_DAILY_STEP_TARGET to dailyStepGoal,
+                FIELD_DAILY_CALORIE_GOAL to dailyCalorieGoal
             )
+            if (markOnboardingCompleted) {
+                updates[FIELD_IS_ONBOARDING_COMPLETED] = true
+            }
 
             val currentUser = firebaseAuth.currentUser
             if (currentUser != null && currentUser.uid == uid) {
@@ -236,9 +332,11 @@ class FirebaseAuthRepository @Inject constructor(
             // Menggunakan merge agar field sensitif seperti `role` tidak pernah tertimpa dari client.
             docRef.set(updates, SetOptions.merge()).await()
             Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(
-                Exception("Gagal memperbarui profil. Periksa koneksi internet Anda.")
+                Exception("Gagal menyimpan profil. Periksa koneksi internet Anda lalu coba lagi.")
             )
         }
     }
@@ -278,24 +376,34 @@ class FirebaseAuthRepository @Inject constructor(
         firebaseUser: FirebaseUser,
         overrideName: String?
     ): UserProfile {
-        val fallback = firebaseUser.toFallbackUserProfile(overrideName = overrideName)
+        val newAccountProfile = firebaseUser.toFallbackUserProfile(
+            overrideName = overrideName,
+            isOnboardingCompleted = false
+        )
+        val offlineFallback = firebaseUser.toFallbackUserProfile(
+            overrideName = overrideName,
+            isOnboardingCompleted = true
+        )
         return runCatching {
             withTimeout(PROFILE_SYNC_TIMEOUT_MS) {
                 val docRef = firestore.collection(USERS_COLLECTION).document(firebaseUser.uid)
                 val snapshot = docRef.get().await()
                 if (snapshot.exists()) {
-                    snapshot.toUserProfile(fallback)
+                    snapshot.toUserProfile(offlineFallback)
                 } else {
-                    docRef.set(fallback.toFirestoreMap(), SetOptions.merge()).await()
-                    fallback
+                    docRef.set(newAccountProfile.toFirestoreMap(), SetOptions.merge()).await()
+                    newAccountProfile
                 }
             }
         }.getOrElse {
-            fallback
+            offlineFallback
         }
     }
 
-    private fun FirebaseUser.toFallbackUserProfile(overrideName: String? = null): UserProfile {
+    private fun FirebaseUser.toFallbackUserProfile(
+        overrideName: String? = null,
+        isOnboardingCompleted: Boolean = true
+    ): UserProfile {
         val resolvedName = overrideName?.trim()?.takeIf { it.isNotBlank() }
             ?: displayName?.trim()?.takeIf { it.isNotBlank() }
             ?: email?.substringBefore("@")?.takeIf { it.isNotBlank() }
@@ -307,27 +415,69 @@ class FirebaseAuthRepository @Inject constructor(
             email = email.orEmpty(),
             photoUrl = photoUrl?.toString().orEmpty(),
             role = UserRole.USER,
-            heightCm = DEFAULT_HEIGHT_CM,
-            weightKg = DEFAULT_WEIGHT_KG,
-            age = DEFAULT_AGE,
-            dailyStepTarget = DEFAULT_DAILY_STEP_TARGET,
+            gender = "",
+            age = 0,
+            weightKg = 0.0,
+            heightCm = 0.0,
+            fitnessGoal = FitnessGoalOptions.MAINTAIN_FITNESS,
+            dailyStepGoal = UserProfile.DEFAULT_DAILY_STEP_GOAL,
+            dailyCalorieGoal = UserProfile.DEFAULT_DAILY_CALORIE_GOAL,
+            isOnboardingCompleted = isOnboardingCompleted,
             createdAt = metadata?.creationTimestamp ?: System.currentTimeMillis()
         )
     }
 
     private fun DocumentSnapshot.toUserProfile(fallback: UserProfile): UserProfile {
+        val resolvedRole = UserRole.fromFirestore(getString(FIELD_ROLE))
+        val rawOnboardingFlag = getBoolean(FIELD_IS_ONBOARDING_COMPLETED)
+        // Akun Admin dan akun lama (belum memiliki field `isOnboardingCompleted`) tidak diblokir.
+        val resolvedOnboardingCompleted = when {
+            resolvedRole == UserRole.ADMIN -> true
+            rawOnboardingFlag != null -> rawOnboardingFlag
+            else -> true
+        }
+
+        val rawHeight = getDouble(FIELD_HEIGHT_CM)
+            ?: getLong(FIELD_HEIGHT_CM)?.toDouble()
+            ?: fallback.heightCm
+        val safeHeight = if (rawHeight > 0.0) rawHeight.coerceIn(80.0, 250.0) else 0.0
+
+        val rawWeight = getDouble(FIELD_WEIGHT_KG)
+            ?: getLong(FIELD_WEIGHT_KG)?.toDouble()
+            ?: fallback.weightKg
+        val safeWeight = if (rawWeight > 0.0) rawWeight.coerceIn(20.0, 300.0) else 0.0
+
+        val rawAge = getLong(FIELD_AGE)?.toInt() ?: fallback.age
+        val safeAge = if (rawAge > 0) rawAge.coerceIn(10, 120) else 0
+
+        val rawStepGoal = getLong(FIELD_DAILY_STEP_GOAL)?.toInt()
+            ?: getLong(FIELD_DAILY_STEP_TARGET)?.toInt()
+            ?: fallback.dailyStepGoal
+        val safeStepGoal = rawStepGoal.coerceIn(1_000, 100_000)
+
+        val rawCalorieGoal = getLong(FIELD_DAILY_CALORIE_GOAL)?.toInt()
+            ?: fallback.dailyCalorieGoal
+        val safeCalorieGoal = rawCalorieGoal.coerceIn(150, 3_000)
+
+        val resolvedFitnessGoal = getString(FIELD_FITNESS_GOAL)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: FitnessGoalOptions.MAINTAIN_FITNESS
+
         return UserProfile(
             uid = getString(FIELD_UID)?.ifBlank { fallback.uid } ?: fallback.uid,
             name = getString(FIELD_NAME)?.ifBlank { fallback.name } ?: fallback.name,
             email = getString(FIELD_EMAIL)?.ifBlank { fallback.email } ?: fallback.email,
             photoUrl = getString(FIELD_PHOTO_URL) ?: fallback.photoUrl,
-            role = UserRole.fromFirestore(getString(FIELD_ROLE)),
-            heightCm = (getLong(FIELD_HEIGHT_CM)?.toInt() ?: fallback.heightCm).coerceIn(80, 250),
-            weightKg = (getDouble(FIELD_WEIGHT_KG) ?: getLong(FIELD_WEIGHT_KG)?.toDouble()
-                ?: fallback.weightKg).coerceIn(20.0, 300.0),
-            age = (getLong(FIELD_AGE)?.toInt() ?: fallback.age).coerceIn(10, 120),
-            dailyStepTarget = (getLong(FIELD_DAILY_STEP_TARGET)?.toInt()
-                ?: fallback.dailyStepTarget).coerceIn(1_000, 100_000),
+            role = resolvedRole,
+            gender = getString(FIELD_GENDER).orEmpty(),
+            age = safeAge,
+            weightKg = safeWeight,
+            heightCm = safeHeight,
+            fitnessGoal = resolvedFitnessGoal,
+            dailyStepGoal = safeStepGoal,
+            dailyCalorieGoal = safeCalorieGoal,
+            isOnboardingCompleted = resolvedOnboardingCompleted,
             createdAt = getLong(FIELD_CREATED_AT) ?: fallback.createdAt
         )
     }
@@ -338,10 +488,15 @@ class FirebaseAuthRepository @Inject constructor(
         FIELD_EMAIL to email,
         FIELD_PHOTO_URL to photoUrl,
         FIELD_ROLE to role.firestoreValue,
-        FIELD_HEIGHT_CM to heightCm,
-        FIELD_WEIGHT_KG to weightKg,
+        FIELD_GENDER to gender,
         FIELD_AGE to age,
-        FIELD_DAILY_STEP_TARGET to dailyStepTarget,
+        FIELD_WEIGHT_KG to weightKg,
+        FIELD_HEIGHT_CM to heightCm,
+        FIELD_FITNESS_GOAL to fitnessGoal,
+        FIELD_DAILY_STEP_GOAL to dailyStepGoal,
+        FIELD_DAILY_STEP_TARGET to dailyStepGoal,
+        FIELD_DAILY_CALORIE_GOAL to dailyCalorieGoal,
+        FIELD_IS_ONBOARDING_COMPLETED to isOnboardingCompleted,
         FIELD_CREATED_AT to createdAt
     )
 
@@ -400,18 +555,19 @@ class FirebaseAuthRepository @Inject constructor(
         const val FIELD_EMAIL = "email"
         const val FIELD_PHOTO_URL = "photoUrl"
         const val FIELD_ROLE = "role"
-        const val FIELD_HEIGHT_CM = "heightCm"
-        const val FIELD_WEIGHT_KG = "weightKg"
+        const val FIELD_GENDER = "gender"
         const val FIELD_AGE = "age"
+        const val FIELD_WEIGHT_KG = "weightKg"
+        const val FIELD_HEIGHT_CM = "heightCm"
+        const val FIELD_FITNESS_GOAL = "fitnessGoal"
+        const val FIELD_DAILY_STEP_GOAL = "dailyStepGoal"
         const val FIELD_DAILY_STEP_TARGET = "dailyStepTarget"
+        const val FIELD_DAILY_CALORIE_GOAL = "dailyCalorieGoal"
+        const val FIELD_IS_ONBOARDING_COMPLETED = "isOnboardingCompleted"
         const val FIELD_CREATED_AT = "createdAt"
-
-        const val DEFAULT_HEIGHT_CM = 170
-        const val DEFAULT_WEIGHT_KG = 65.0
-        const val DEFAULT_AGE = 25
-        const val DEFAULT_DAILY_STEP_TARGET = 10_000
 
         const val GOOGLE_LOGIN_TIMEOUT_MS = 15_000L
         const val PROFILE_SYNC_TIMEOUT_MS = 6_000L
+        const val OFFLINE_SNAPSHOT_TIMEOUT_MS = 3_500L
     }
 }

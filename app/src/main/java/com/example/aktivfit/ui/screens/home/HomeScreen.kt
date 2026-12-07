@@ -25,10 +25,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -73,6 +75,7 @@ import coil.compose.SubcomposeAsyncImage
 import com.example.aktivfit.data.local.DefaultCatalogData
 import com.example.aktivfit.domain.analytics.PeriodMetricsSummary
 import com.example.aktivfit.domain.analytics.TodayWorkoutSummary
+import com.example.aktivfit.domain.model.FitnessGoalOptions
 import com.example.aktivfit.domain.model.ShopProduct
 import com.example.aktivfit.domain.model.UserProfile
 import com.example.aktivfit.domain.model.WorkoutSession
@@ -90,9 +93,8 @@ import com.example.aktivfit.ui.utils.formatCompactDuration
 import com.example.aktivfit.ui.utils.formatDistanceKm
 import com.example.aktivfit.ui.utils.formatIndonesianInt
 import com.example.aktivfit.ui.utils.formatRupiah
-import kotlin.math.roundToInt
 
-private const val DEFAULT_DAILY_CALORIE_GOAL = 500
+private const val DEFAULT_DAILY_CALORIE_GOAL = UserProfile.DEFAULT_DAILY_CALORIE_GOAL
 
 @Composable
 fun HomeScreen(
@@ -238,13 +240,16 @@ fun HomeScreenContent(
 
             is HomeUiState.Success -> {
                 val query = uiState.searchQuery.trim()
-                val dailyCalorieTarget = remember(userProfile?.dailyStepTarget) {
-                    val stepTarget = userProfile?.dailyStepTarget ?: 10_000
-                    ((stepTarget * 0.05).roundToInt()).coerceIn(300, 1500)
-                }
+                val dailyCalorieTarget = (userProfile?.dailyCalorieGoal ?: DEFAULT_DAILY_CALORIE_GOAL)
+                    .coerceIn(150, 3_000)
+                val dailyStepTarget = (userProfile?.dailyStepGoal ?: UserProfile.DEFAULT_DAILY_STEP_GOAL)
+                    .coerceIn(1_000, 100_000)
+                val fitnessGoal = userProfile?.fitnessGoal
+                    ?.takeIf { it.isNotBlank() }
+                    ?: FitnessGoalOptions.MAINTAIN_FITNESS
 
                 val showTargetRing = query.isBlank() ||
-                    "target kalori harian progress".contains(query, ignoreCase = true)
+                    "target kalori langkah harian progress".contains(query, ignoreCase = true)
                 val showCaloriesCard = query.isBlank() ||
                     "kalori terbakar kcal".contains(query, ignoreCase = true)
                 val showDurationCard = query.isBlank() ||
@@ -318,12 +323,14 @@ fun HomeScreenContent(
                         }
                     }
 
-                    // 4. Progress Ring Target Kalori Hari Ini (data asli)
+                    // 4. Progress Ring Target Kalori & Target Langkah Harian (data asli profil)
                     if (showTargetRing) {
                         item(key = "home_daily_target_ring") {
                             DailyCalorieTargetSection(
                                 todayCalories = uiState.todaySummary.totalCalories,
                                 targetCalories = dailyCalorieTarget,
+                                targetSteps = dailyStepTarget,
+                                fitnessGoal = fitnessGoal,
                                 todaySessions = uiState.todaySummary.sessionCount,
                                 animateOnStart = animateProgressRing,
                                 onClick = onOpenHistoryAnalytics
@@ -843,6 +850,8 @@ private fun GreetingAndStreakHeader(
 private fun DailyCalorieTargetSection(
     todayCalories: Int,
     targetCalories: Int,
+    targetSteps: Int,
+    fitnessGoal: String,
     todaySessions: Int,
     animateOnStart: Boolean,
     onClick: () -> Unit
@@ -860,11 +869,84 @@ private fun DailyCalorieTargetSection(
         ) {
             DailyTargetProgressRing(
                 currentValue = todayCalories,
-                targetValue = targetCalories.coerceAtLeast(DEFAULT_DAILY_CALORIE_GOAL / 2),
+                targetValue = targetCalories.coerceAtLeast(150),
                 title = "Target Kalori Hari Ini",
                 unitLabel = "kcal",
                 animateOnStart = animateOnStart
             )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Ringkasan Target Langkah Harian & Tujuan Kebugaran dari UserProfile
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(extendedColors.accentTealContainer.copy(alpha = 0.65f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.DirectionsWalk,
+                        contentDescription = null,
+                        tint = extendedColors.accentTeal,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Target Langkah",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extendedColors.textSecondary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "${formatIndonesianInt(targetSteps)} /hari",
+                            style = AktivFitNumericStyles.badgeLabel,
+                            color = extendedColors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Flag,
+                        contentDescription = null,
+                        tint = extendedColors.statusInfo,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Tujuan Utama",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extendedColors.textSecondary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = fitnessGoal,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extendedColors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = if (todaySessions > 0) {
@@ -1218,7 +1300,13 @@ private fun HomeScreenLightPreview() {
                 onToggleTheme = {},
                 onProfileClick = {},
                 onRetry = {},
-                userProfile = UserProfile(name = "Raka Pratama", dailyStepTarget = 10_000),
+                userProfile = UserProfile(
+                    name = "Raka Pratama",
+                    fitnessGoal = FitnessGoalOptions.MAINTAIN_FITNESS,
+                    dailyStepGoal = 10_000,
+                    dailyCalorieGoal = 600,
+                    isOnboardingCompleted = true
+                ),
                 animateProgressRing = false
             )
         }
@@ -1242,7 +1330,13 @@ private fun HomeScreenDarkPreview() {
                 onToggleTheme = {},
                 onProfileClick = {},
                 onRetry = {},
-                userProfile = UserProfile(name = "Raka Pratama", dailyStepTarget = 10_000),
+                userProfile = UserProfile(
+                    name = "Raka Pratama",
+                    fitnessGoal = FitnessGoalOptions.LOSE_WEIGHT,
+                    dailyStepGoal = 10_000,
+                    dailyCalorieGoal = 600,
+                    isOnboardingCompleted = true
+                ),
                 animateProgressRing = false
             )
         }

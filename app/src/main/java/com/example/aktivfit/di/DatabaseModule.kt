@@ -57,6 +57,18 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
 }
 
 /**
+ * Migrasi aman versi 2 -> 3 untuk menambahkan kolom `imageUrl` pada tabel `sports_cache`
+ * tanpa menghapus data riwayat latihan (`workouts`) milik pengguna.
+ */
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `sports_cache` ADD COLUMN `imageUrl` TEXT NOT NULL DEFAULT ''"
+        )
+    }
+}
+
+/**
  * Modul Hilt untuk penyediaan Room Database lokal, seluruh DAO, [CatalogRepository], dan [WorkoutRepository].
  */
 @Module
@@ -73,8 +85,7 @@ object DatabaseModule {
             AktivFitDatabase::class.java,
             AKTIVFIT_DATABASE_NAME
         )
-            .addMigrations(MIGRATION_1_2)
-            .fallbackToDestructiveMigration()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
     }
 

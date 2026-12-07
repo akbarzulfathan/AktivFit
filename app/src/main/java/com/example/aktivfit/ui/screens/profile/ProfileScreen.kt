@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
@@ -42,6 +45,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -76,7 +81,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.aktivfit.domain.analytics.DailyTargetRecommendationCalculator
 import com.example.aktivfit.domain.model.BmiCategory
+import com.example.aktivfit.domain.model.FitnessGoalOptions
+import com.example.aktivfit.domain.model.GenderOptions
 import com.example.aktivfit.domain.model.ThemeMode
 import com.example.aktivfit.domain.model.UserProfile
 import com.example.aktivfit.domain.model.UserRole
@@ -84,6 +92,7 @@ import com.example.aktivfit.ui.components.GlassCard
 import com.example.aktivfit.ui.theme.AktivFitTheme
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun ProfileScreen(
@@ -138,7 +147,16 @@ fun ProfileScreenContent(
     themeMode: ThemeMode,
     snackbarHostState: SnackbarHostState,
     onPickPhotoClick: () -> Unit,
-    onSaveProfile: (name: String, heightCm: Int, weightKg: Double, age: Int, dailyStepTarget: Int) -> Unit,
+    onSaveProfile: (
+        name: String,
+        gender: String,
+        age: Int,
+        weightKg: Double,
+        heightCm: Double,
+        fitnessGoal: String,
+        dailyStepGoal: Int,
+        dailyCalorieGoal: Int
+    ) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onOpenAdminDashboard: () -> Unit,
     onLogoutConfirm: () -> Unit,
@@ -266,9 +284,18 @@ fun ProfileScreenContent(
                 EditProfileDialog(
                     profile = profile,
                     onDismiss = { showEditDialog = false },
-                    onSave = { name, heightCm, weightKg, age, dailyStepTarget ->
+                    onSave = { name, gender, age, weightKg, heightCm, fitnessGoal, dailyStepGoal, dailyCalorieGoal ->
                         showEditDialog = false
-                        onSaveProfile(name, heightCm, weightKg, age, dailyStepTarget)
+                        onSaveProfile(
+                            name,
+                            gender,
+                            age,
+                            weightKg,
+                            heightCm,
+                            fitnessGoal,
+                            dailyStepGoal,
+                            dailyCalorieGoal
+                        )
                     }
                 )
             }
@@ -634,12 +661,20 @@ private fun BiometricsAndBmiCard(
         ) {
             BiometricPill(
                 label = "Tinggi Badan",
-                value = "${profile.heightCm} cm",
+                value = if (profile.heightCm > 0.0) {
+                    "${formatCompactDecimal(profile.heightCm, indonesianLocale)} cm"
+                } else {
+                    "-"
+                },
                 modifier = Modifier.weight(1f)
             )
             BiometricPill(
                 label = "Berat Badan",
-                value = String.format(indonesianLocale, "%.1f kg", profile.weightKg),
+                value = if (profile.weightKg > 0.0) {
+                    "${formatCompactDecimal(profile.weightKg, indonesianLocale)} kg"
+                } else {
+                    "-"
+                },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -651,13 +686,39 @@ private fun BiometricsAndBmiCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             BiometricPill(
-                label = "Umur",
-                value = "${profile.age} tahun",
+                label = "Usia",
+                value = if (profile.age > 0) "${profile.age} tahun" else "-",
                 modifier = Modifier.weight(1f)
             )
             BiometricPill(
+                label = "Jenis Kelamin",
+                value = profile.gender.ifBlank { "-" },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        BiometricPill(
+            label = "Tujuan Kebugaran",
+            value = profile.fitnessGoal.ifBlank { FitnessGoalOptions.MAINTAIN_FITNESS },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            BiometricPill(
                 label = "Target Langkah",
-                value = "${stepFormatter.format(profile.dailyStepTarget)} /hari",
+                value = "${stepFormatter.format(profile.dailyStepGoal)} /hari",
+                modifier = Modifier.weight(1f)
+            )
+            BiometricPill(
+                label = "Target Kalori",
+                value = "${stepFormatter.format(profile.dailyCalorieGoal)} kcal",
                 modifier = Modifier.weight(1f)
             )
         }
@@ -828,18 +889,44 @@ private fun ThemeSettingsCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditProfileDialog(
     profile: UserProfile,
     onDismiss: () -> Unit,
-    onSave: (name: String, heightCm: Int, weightKg: Double, age: Int, dailyStepTarget: Int) -> Unit
+    onSave: (
+        name: String,
+        gender: String,
+        age: Int,
+        weightKg: Double,
+        heightCm: Double,
+        fitnessGoal: String,
+        dailyStepGoal: Int,
+        dailyCalorieGoal: Int
+    ) -> Unit
 ) {
     val extendedColors = AktivFitTheme.colors
     var name by remember { mutableStateOf(profile.name) }
-    var heightText by remember { mutableStateOf(profile.heightCm.toString()) }
-    var weightText by remember { mutableStateOf(profile.weightKg.toString()) }
-    var ageText by remember { mutableStateOf(profile.age.toString()) }
-    var stepTargetText by remember { mutableStateOf(profile.dailyStepTarget.toString()) }
+    var gender by remember { mutableStateOf(profile.gender) }
+    var heightText by remember {
+        mutableStateOf(
+            if (profile.heightCm > 0.0) formatEditableDecimal(profile.heightCm) else ""
+        )
+    }
+    var weightText by remember {
+        mutableStateOf(
+            if (profile.weightKg > 0.0) formatEditableDecimal(profile.weightKg) else ""
+        )
+    }
+    var ageText by remember {
+        mutableStateOf(if (profile.age > 0) profile.age.toString() else "")
+    }
+    var fitnessGoal by remember {
+        mutableStateOf(profile.fitnessGoal.ifBlank { FitnessGoalOptions.MAINTAIN_FITNESS })
+    }
+    var stepGoalText by remember { mutableStateOf(profile.dailyStepGoal.toString()) }
+    var calorieGoalText by remember { mutableStateOf(profile.dailyCalorieGoal.toString()) }
+    var recommendationNote by remember { mutableStateOf<String?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val fieldShape = RoundedCornerShape(12.dp)
@@ -854,7 +941,7 @@ private fun EditProfileDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
-                text = "Edit Profil",
+                text = "Edit Profil & Target",
                 style = MaterialTheme.typography.titleLarge,
                 color = extendedColors.textPrimary
             )
@@ -885,23 +972,60 @@ private fun EditProfileDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Text(
+                    text = "Jenis Kelamin",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = extendedColors.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GenderOptions.all.forEach { option ->
+                        val selected = gender == option
+                        FilterChip(
+                            selected = selected,
+                            onClick = { gender = option; validationError = null },
+                            label = {
+                                Text(
+                                    text = option,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = extendedColors.accentTealContainer,
+                                selectedLabelColor = extendedColors.accentTeal,
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                labelColor = extendedColors.textSecondary
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedTextField(
                         value = heightText,
-                        onValueChange = { heightText = it; validationError = null },
+                        onValueChange = {
+                            heightText = sanitizeProfileDecimal(it)
+                            validationError = null
+                        },
                         label = { Text("Tinggi (cm)") },
                         singleLine = true,
                         shape = fieldShape,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = fieldColors,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = weightText,
-                        onValueChange = { weightText = it; validationError = null },
+                        onValueChange = {
+                            weightText = sanitizeProfileDecimal(it)
+                            validationError = null
+                        },
                         label = { Text("Berat (kg)") },
                         singleLine = true,
                         shape = fieldShape,
@@ -911,14 +1035,114 @@ private fun EditProfileDialog(
                     )
                 }
 
+                OutlinedTextField(
+                    value = ageText,
+                    onValueChange = {
+                        ageText = it.filter { ch -> ch.isDigit() }.take(3)
+                        validationError = null
+                    },
+                    label = { Text("Usia (tahun)") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "Tujuan Kebugaran",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = extendedColors.textSecondary
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FitnessGoalOptions.all.forEach { goal ->
+                        val selected = fitnessGoal == goal
+                        FilterChip(
+                            selected = selected,
+                            onClick = { fitnessGoal = goal; validationError = null },
+                            label = {
+                                Text(
+                                    text = goal,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = extendedColors.accentTealContainer,
+                                selectedLabelColor = extendedColors.accentTeal,
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                labelColor = extendedColors.textSecondary
+                            )
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val parsedAge = ageText.trim().toIntOrNull()
+                        val parsedWeight = weightText.trim().replace(',', '.').toDoubleOrNull()
+                        val parsedHeight = heightText.trim().replace(',', '.').toDoubleOrNull()
+                        if (parsedAge == null || parsedAge !in 10..100 ||
+                            parsedWeight == null || parsedWeight !in 25.0..250.0 ||
+                            parsedHeight == null || parsedHeight !in 100.0..230.0
+                        ) {
+                            validationError =
+                                "Isi usia (10-100), berat (25-250 kg), & tinggi (100-230 cm) untuk rekomendasi otomatis."
+                        } else {
+                            val rec = DailyTargetRecommendationCalculator.calculate(
+                                gender = gender,
+                                age = parsedAge,
+                                weightKg = parsedWeight,
+                                heightCm = parsedHeight,
+                                fitnessGoal = fitnessGoal
+                            )
+                            stepGoalText = rec.recommendedDailyStepGoal.toString()
+                            calorieGoalText = rec.recommendedDailyCalorieGoal.toString()
+                            recommendationNote = rec.explanation
+                            validationError = null
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, extendedColors.accentTeal),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = extendedColors.accentTeal
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Hitung Rekomendasi Target",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+
+                if (!recommendationNote.isNullOrBlank()) {
+                    Text(
+                        text = recommendationNote.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extendedColors.accentTeal
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedTextField(
-                        value = ageText,
-                        onValueChange = { ageText = it; validationError = null },
-                        label = { Text("Umur (thn)") },
+                        value = stepGoalText,
+                        onValueChange = {
+                            stepGoalText = it.filter { ch -> ch.isDigit() }.take(6)
+                            validationError = null
+                        },
+                        label = { Text("Target Langkah") },
                         singleLine = true,
                         shape = fieldShape,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -926,9 +1150,12 @@ private fun EditProfileDialog(
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = stepTargetText,
-                        onValueChange = { stepTargetText = it; validationError = null },
-                        label = { Text("Target Langkah") },
+                        value = calorieGoalText,
+                        onValueChange = {
+                            calorieGoalText = it.filter { ch -> ch.isDigit() }.take(5)
+                            validationError = null
+                        },
+                        label = { Text("Target Kalori") },
                         singleLine = true,
                         shape = fieldShape,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -942,18 +1169,24 @@ private fun EditProfileDialog(
             Button(
                 onClick = {
                     val trimmedName = name.trim()
-                    val heightCm = heightText.trim().toIntOrNull()
+                    val heightCm = heightText.trim().replace(',', '.').toDoubleOrNull()
                     val weightKg = weightText.trim().replace(',', '.').toDoubleOrNull()
                     val age = ageText.trim().toIntOrNull()
-                    val dailyStepTarget = stepTargetText.trim().toIntOrNull()
+                    val dailyStepGoal = stepGoalText.trim().toIntOrNull()
+                    val dailyCalorieGoal = calorieGoalText.trim().toIntOrNull()
 
                     validationError = when {
                         trimmedName.length < 2 -> "Nama lengkap minimal 2 karakter."
-                        heightCm == null || heightCm !in 80..250 -> "Tinggi badan harus antara 80 - 250 cm."
-                        weightKg == null || weightKg !in 20.0..300.0 -> "Berat badan harus antara 20 - 300 kg."
-                        age == null || age !in 10..120 -> "Umur harus antara 10 - 120 tahun."
-                        dailyStepTarget == null || dailyStepTarget !in 1_000..100_000 ->
-                            "Target langkah harian harus antara 1.000 - 100.000."
+                        heightCm == null || heightCm !in 100.0..230.0 ->
+                            "Tinggi badan harus antara 100 - 230 cm."
+                        weightKg == null || weightKg !in 25.0..250.0 ->
+                            "Berat badan harus antara 25 - 250 kg."
+                        age == null || age !in 10..100 ->
+                            "Usia harus antara 10 - 100 tahun."
+                        dailyStepGoal == null || dailyStepGoal !in DailyTargetRecommendationCalculator.MIN_STEP_GOAL..DailyTargetRecommendationCalculator.MAX_STEP_GOAL ->
+                            "Target langkah harian harus antara 1.000 - 30.000."
+                        dailyCalorieGoal == null || dailyCalorieGoal !in DailyTargetRecommendationCalculator.MIN_CALORIE_GOAL..DailyTargetRecommendationCalculator.MAX_CALORIE_GOAL ->
+                            "Target kalori harian harus antara 150 - 3.000 kcal."
                         else -> null
                     }
 
@@ -961,9 +1194,19 @@ private fun EditProfileDialog(
                         heightCm != null &&
                         weightKg != null &&
                         age != null &&
-                        dailyStepTarget != null
+                        dailyStepGoal != null &&
+                        dailyCalorieGoal != null
                     ) {
-                        onSave(trimmedName, heightCm, weightKg, age, dailyStepTarget)
+                        onSave(
+                            trimmedName,
+                            gender,
+                            age,
+                            weightKg,
+                            heightCm,
+                            fitnessGoal,
+                            dailyStepGoal,
+                            dailyCalorieGoal
+                        )
                     }
                 },
                 colors = ButtonDefaults.buttonColors(
@@ -985,6 +1228,36 @@ private fun EditProfileDialog(
     )
 }
 
+private fun sanitizeProfileDecimal(input: String): String {
+    val sb = StringBuilder()
+    var hasSeparator = false
+    for (ch in input) {
+        if (sb.length >= 6) break
+        when {
+            ch.isDigit() -> sb.append(ch)
+            (ch == '.' || ch == ',') && !hasSeparator -> {
+                hasSeparator = true
+                sb.append(ch)
+            }
+        }
+    }
+    return sb.toString()
+}
+
+private fun formatEditableDecimal(value: Double): String {
+    val rounded = value.roundToInt().toDouble()
+    return if (value == rounded) rounded.toInt().toString() else value.toString()
+}
+
+private fun formatCompactDecimal(value: Double, locale: Locale): String {
+    val rounded = value.roundToInt().toDouble()
+    return if (value == rounded) {
+        rounded.toInt().toString()
+    } else {
+        String.format(locale, "%.1f", value)
+    }
+}
+
 @Preview(
     name = "ProfileScreen - Light (Member)",
     showBackground = true,
@@ -1001,17 +1274,21 @@ private fun ProfileScreenLightPreview() {
                         name = "Rafli Pratama",
                         email = "rafli@aktivfit.id",
                         role = UserRole.USER,
-                        heightCm = 173,
-                        weightKg = 67.5,
+                        gender = GenderOptions.MALE,
                         age = 24,
-                        dailyStepTarget = 12_000
+                        weightKg = 67.5,
+                        heightCm = 173.0,
+                        fitnessGoal = FitnessGoalOptions.IMPROVE_STAMINA,
+                        dailyStepGoal = 12_000,
+                        dailyCalorieGoal = 650,
+                        isOnboardingCompleted = true
                     ),
                     isLoading = false
                 ),
                 themeMode = ThemeMode.LIGHT,
                 snackbarHostState = remember { SnackbarHostState() },
                 onPickPhotoClick = {},
-                onSaveProfile = { _, _, _, _, _ -> },
+                onSaveProfile = { _, _, _, _, _, _, _, _ -> },
                 onSelectThemeMode = {},
                 onOpenAdminDashboard = {},
                 onLogoutConfirm = {}
@@ -1036,17 +1313,21 @@ private fun ProfileScreenDarkPreview() {
                         name = "Nadia Admin",
                         email = "admin@aktivfit.id",
                         role = UserRole.ADMIN,
-                        heightCm = 165,
-                        weightKg = 56.0,
+                        gender = GenderOptions.FEMALE,
                         age = 28,
-                        dailyStepTarget = 10_000
+                        weightKg = 56.0,
+                        heightCm = 165.0,
+                        fitnessGoal = FitnessGoalOptions.MAINTAIN_FITNESS,
+                        dailyStepGoal = 10_000,
+                        dailyCalorieGoal = 500,
+                        isOnboardingCompleted = true
                     ),
                     isLoading = false
                 ),
                 themeMode = ThemeMode.DARK,
                 snackbarHostState = remember { SnackbarHostState() },
                 onPickPhotoClick = {},
-                onSaveProfile = { _, _, _, _, _ -> },
+                onSaveProfile = { _, _, _, _, _, _, _, _ -> },
                 onSelectThemeMode = {},
                 onOpenAdminDashboard = {},
                 onLogoutConfirm = {}

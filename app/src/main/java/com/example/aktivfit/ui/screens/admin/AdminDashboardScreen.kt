@@ -68,6 +68,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -76,6 +79,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.aktivfit.domain.model.AdminVenue
 import com.example.aktivfit.domain.model.ShopProduct
 import com.example.aktivfit.domain.model.SportItem
@@ -84,6 +89,8 @@ import com.example.aktivfit.domain.model.VenueCoordinateParser
 import com.example.aktivfit.domain.model.WarmUpItem
 import com.example.aktivfit.ui.components.GlassCard
 import com.example.aktivfit.ui.theme.AktivFitTheme
+import com.example.aktivfit.ui.utils.SportImageProvider
+import com.example.aktivfit.ui.utils.sportIconFor
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -629,13 +636,66 @@ private fun SportAdminCard(
     onDelete: () -> Unit
 ) {
     val extendedColors = AktivFitTheme.colors
+    val isPreview = LocalInspectionMode.current
+    val context = LocalContext.current
+    val resolvedImageUrl = remember(item.name, item.category, item.imageUrl) {
+        SportImageProvider.resolveSportImageUrl(
+            sportName = item.name,
+            category = item.category,
+            customUrl = item.imageUrl
+        )
+    }
 
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Pratinjau foto olahraga (custom URL atau otomatis)
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(extendedColors.accentTealContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isPreview) {
+                    Icon(
+                        imageVector = sportIconFor(item.name, item.category),
+                        contentDescription = item.name,
+                        tint = extendedColors.accentTeal,
+                        modifier = Modifier.size(26.dp)
+                    )
+                } else {
+                    SubcomposeAsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(resolvedImageUrl)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        loading = {
+                            Icon(
+                                imageVector = sportIconFor(item.name, item.category),
+                                contentDescription = null,
+                                tint = extendedColors.accentTeal,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        },
+                        error = {
+                            Icon(
+                                imageVector = sportIconFor(item.name, item.category),
+                                contentDescription = null,
+                                tint = extendedColors.accentTeal,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    )
+                }
+            }
+
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -910,6 +970,7 @@ private fun SportFormDialog(
     var category by remember { mutableStateOf(initial?.category.orEmpty()) }
     var caloriesText by remember { mutableStateOf((initial?.caloriesPerMinute ?: 8).toString()) }
     var description by remember { mutableStateOf(initial?.description.orEmpty()) }
+    var imageUrl by remember { mutableStateOf(initial?.imageUrl.orEmpty()) }
     var isOutdoor by remember { mutableStateOf(initial?.isOutdoor ?: true) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -987,6 +1048,20 @@ private fun SportFormDialog(
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = imageUrl,
+                    onValueChange = { imageUrl = it; errorText = null },
+                    label = { Text("URL Gambar Olahraga (Opsional)") },
+                    placeholder = { Text("https://...") },
+                    supportingText = {
+                        Text("Kosongkan untuk memakai foto otomatis sesuai jenis olahraga")
+                    },
+                    singleLine = true,
+                    shape = fieldShape,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1021,12 +1096,17 @@ private fun SportFormDialog(
                 onClick = {
                     val trimmedName = name.trim()
                     val trimmedCategory = category.trim()
+                    val trimmedImageUrl = imageUrl.trim()
                     val calories = caloriesText.trim().toIntOrNull()
                     errorText = when {
                         trimmedName.isEmpty() -> "Nama olahraga wajib diisi."
                         trimmedCategory.isEmpty() -> "Kategori wajib diisi."
                         calories == null || calories !in 1..50 ->
                             "Kalori per menit harus antara 1 - 50 kkal."
+                        trimmedImageUrl.isNotEmpty() &&
+                            !trimmedImageUrl.startsWith("https://", ignoreCase = true) &&
+                            !trimmedImageUrl.startsWith("http://", ignoreCase = true) ->
+                            "URL gambar harus diawali dengan https:// atau http://."
                         else -> null
                     }
                     if (errorText == null && calories != null) {
@@ -1038,6 +1118,7 @@ private fun SportFormDialog(
                                 caloriesPerMinute = calories,
                                 description = description.trim(),
                                 isOutdoor = isOutdoor,
+                                imageUrl = trimmedImageUrl,
                                 createdAt = initial?.createdAt ?: 0L
                             )
                         )

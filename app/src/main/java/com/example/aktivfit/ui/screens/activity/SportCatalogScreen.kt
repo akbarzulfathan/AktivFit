@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -57,18 +58,31 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.aktivfit.data.local.DefaultCatalogData
 import com.example.aktivfit.domain.model.SportItem
 import com.example.aktivfit.ui.components.GlassCard
 import com.example.aktivfit.ui.theme.AktivFitNumericStyles
 import com.example.aktivfit.ui.theme.AktivFitTheme
+import com.example.aktivfit.ui.theme.DarkAccentTeal
+import com.example.aktivfit.ui.theme.DarkHeartRateRose
+import com.example.aktivfit.ui.theme.DarkTextPrimary
+import com.example.aktivfit.ui.theme.LightSurface
+import com.example.aktivfit.ui.utils.SportImageProvider
+import com.example.aktivfit.ui.utils.SportVisualTone
 import com.example.aktivfit.ui.utils.sportIconFor
 import kotlinx.coroutines.launch
 
@@ -643,98 +657,211 @@ private fun CatalogSearchBar(
 }
 
 @Composable
+private fun SportPhotoBackdrop(
+    sport: SportItem,
+    modifier: Modifier = Modifier
+) {
+    val isPreview = LocalInspectionMode.current
+    if (isPreview) {
+        SportCategoryGradientPlaceholder(
+            sport = sport,
+            modifier = modifier
+        )
+    } else {
+        val context = LocalContext.current
+        val resolvedUrl = remember(sport.name, sport.category, sport.imageUrl) {
+            SportImageProvider.resolveSportImageUrl(
+                sportName = sport.name,
+                category = sport.category,
+                customUrl = sport.imageUrl
+            )
+        }
+        val imageRequest = remember(context, resolvedUrl) {
+            ImageRequest.Builder(context)
+                .data(resolvedUrl)
+                .crossfade(true)
+                .build()
+        }
+
+        SubcomposeAsyncImage(
+            model = imageRequest,
+            contentDescription = "Foto olahraga ${sport.name}",
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+            loading = {
+                SportCategoryGradientPlaceholder(
+                    sport = sport,
+                    modifier = Modifier.fillMaxSize()
+                )
+            },
+            error = {
+                SportCategoryGradientPlaceholder(
+                    sport = sport,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        )
+    }
+}
+
+@Composable
+private fun SportCategoryGradientPlaceholder(
+    sport: SportItem,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = AktivFitTheme.colors
+    val scrim = MaterialTheme.colorScheme.scrim
+    val tone = remember(sport.name, sport.category) {
+        SportImageProvider.resolveVisualTone(sport.name, sport.category)
+    }
+    val accentBase = when (tone) {
+        SportVisualTone.TEAL -> extendedColors.accentTeal
+        SportVisualTone.INFO -> extendedColors.statusInfo
+        SportVisualTone.POSITIVE -> extendedColors.statusPositive
+        SportVisualTone.WARNING -> extendedColors.statusWarning
+        SportVisualTone.SLEEP -> extendedColors.statusSleep
+        SportVisualTone.ROSE -> extendedColors.heartRateRose
+    }
+    val gradientBrush = Brush.linearGradient(
+        colors = listOf(
+            accentBase.copy(alpha = 0.85f),
+            scrim.copy(alpha = 0.72f)
+        )
+    )
+
+    Box(
+        modifier = modifier.background(gradientBrush),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = sportIconFor(sport.name, sport.category),
+            contentDescription = null,
+            tint = LightSurface.copy(alpha = 0.34f),
+            modifier = Modifier.size(44.dp)
+        )
+    }
+}
+
+@Composable
 private fun SportCatalogCard(
     sport: SportItem,
     onClick: () -> Unit
 ) {
     val extendedColors = AktivFitTheme.colors
-    val badgeBg = if (sport.isOutdoor) {
-        extendedColors.statusPositiveContainer
-    } else {
-        extendedColors.statusInfoContainer
-    }
-    val badgeText = if (sport.isOutdoor) {
-        extendedColors.statusPositive
-    } else {
-        extendedColors.statusInfo
-    }
+    val scrim = MaterialTheme.colorScheme.scrim
+    val imageScrimBrush = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.0f to scrim.copy(alpha = 0.24f),
+            0.40f to Color.Transparent,
+            0.68f to scrim.copy(alpha = 0.62f),
+            1.0f to scrim.copy(alpha = 0.90f)
+        )
+    )
 
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(0.dp),
         onClick = onClick
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(152.dp)
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(extendedColors.accentTealContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = sportIconFor(sport.name, sport.category),
-                    contentDescription = sport.name,
-                    tint = extendedColors.accentTeal,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            SportPhotoBackdrop(
+                sport = sport,
+                modifier = Modifier.fillMaxSize()
+            )
 
+            // Gradient scrim gelap halus agar teks & badge di atas foto selalu tajam di Light & Dark Mode
             Box(
                 modifier = Modifier
+                    .fillMaxSize()
+                    .background(imageScrimBrush)
+            )
+
+            // Badge Outdoor / Indoor di kanan atas dengan teks terang tetap
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(badgeBg)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .background(scrim.copy(alpha = 0.62f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (sport.isOutdoor) DarkAccentTeal else LightSurface)
+                )
                 Text(
                     text = if (sport.isOutdoor) "Outdoor" else "Indoor",
                     style = AktivFitNumericStyles.badgeLabel,
-                    color = badgeText
+                    color = LightSurface
                 )
             }
+
+            // Judul, kategori, dan estimasi kalori di bagian bawah gambar dengan warna teks terang tetap
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (sport.category.isNotBlank()) {
+                    Text(
+                        text = sport.category,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DarkTextPrimary.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = sport.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = LightSurface,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(scrim.copy(alpha = 0.56f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = DarkHeartRateRose,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "${sport.caloriesPerMinute} kcal/mnt",
+                        style = AktivFitNumericStyles.badgeLabel,
+                        color = LightSurface
+                    )
+                }
+            }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Text(
-            text = sport.name,
-            style = MaterialTheme.typography.titleMedium,
-            color = extendedColors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.LocalFireDepartment,
-                contentDescription = null,
-                tint = extendedColors.heartRateRose,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = "${sport.caloriesPerMinute} kcal/mnt",
-                style = AktivFitNumericStyles.metricUnit,
-                color = extendedColors.textPrimary
-            )
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
             text = sport.description.ifBlank { "Latihan ${sport.category} untuk menjaga kebugaran." },
             style = MaterialTheme.typography.bodySmall,
             color = extendedColors.textSecondary,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         )
     }
 }
@@ -746,16 +873,14 @@ private fun SportDetailBottomSheetContent(
     onStartWorkout: () -> Unit
 ) {
     val extendedColors = AktivFitTheme.colors
-    val badgeBg = if (sport.isOutdoor) {
-        extendedColors.statusPositiveContainer
-    } else {
-        extendedColors.statusInfoContainer
-    }
-    val badgeText = if (sport.isOutdoor) {
-        extendedColors.statusPositive
-    } else {
-        extendedColors.statusInfo
-    }
+    val scrim = MaterialTheme.colorScheme.scrim
+    val heroScrimBrush = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.0f to scrim.copy(alpha = 0.18f),
+            0.45f to scrim.copy(alpha = 0.32f),
+            1.0f to scrim.copy(alpha = 0.88f)
+        )
+    )
 
     Column(
         modifier = Modifier
@@ -764,33 +889,34 @@ private fun SportDetailBottomSheetContent(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        // Hero Banner Foto Olahraga dengan teks terang tetap di atas scrim gelap
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(164.dp)
+                .clip(RoundedCornerShape(18.dp))
         ) {
+            SportPhotoBackdrop(
+                sport = sport,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(extendedColors.accentTealContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = sportIconFor(sport.name, sport.category),
-                    contentDescription = sport.name,
-                    tint = extendedColors.accentTeal,
-                    modifier = Modifier.size(30.dp)
-                )
-            }
-
+                    .fillMaxSize()
+                    .background(heroScrimBrush)
+            )
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = sport.name,
                     style = MaterialTheme.typography.headlineMedium,
-                    color = extendedColors.textPrimary
+                    color = LightSurface,
+                    fontWeight = FontWeight.Bold
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -800,26 +926,26 @@ private fun SportDetailBottomSheetContent(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(extendedColors.accentTealContainer)
-                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                                .background(scrim.copy(alpha = 0.58f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = sport.category,
                                 style = AktivFitNumericStyles.badgeLabel,
-                                color = extendedColors.accentTeal
+                                color = DarkAccentTeal
                             )
                         }
                     }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(badgeBg)
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                            .background(scrim.copy(alpha = 0.58f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = if (sport.isOutdoor) "Outdoor" else "Indoor",
                             style = AktivFitNumericStyles.badgeLabel,
-                            color = badgeText
+                            color = LightSurface
                         )
                     }
                 }
@@ -922,6 +1048,70 @@ private fun SportDetailBottomSheetContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "SportCatalogCard - Light",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_NO
+)
+@Composable
+private fun SportCatalogCardLightPreview() {
+    AktivFitTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    SportCatalogCard(
+                        sport = DefaultCatalogData.sports[0],
+                        onClick = {}
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    SportCatalogCard(
+                        sport = DefaultCatalogData.sports[2],
+                        onClick = {}
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "SportCatalogCard - Dark",
+    showBackground = true,
+    uiMode = Configuration.UI_MODE_NIGHT_YES
+)
+@Composable
+private fun SportCatalogCardDarkPreview() {
+    AktivFitTheme(darkTheme = true) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    SportCatalogCard(
+                        sport = DefaultCatalogData.sports[0],
+                        onClick = {}
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    SportCatalogCard(
+                        sport = DefaultCatalogData.sports[6],
+                        onClick = {}
+                    )
+                }
             }
         }
     }

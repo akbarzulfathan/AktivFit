@@ -10,5 +10,6 @@ data class SportItem(
     val caloriesPerMinute: Int = 6,
     val description: String = "",
     val isOutdoor: Boolean = true,
+    val imageUrl: String = "",
     val createdAt: Long = 0L
 )

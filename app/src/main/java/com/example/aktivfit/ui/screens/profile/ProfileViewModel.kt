@@ -90,10 +90,13 @@ class ProfileViewModel @Inject constructor(
 
     fun onSaveProfile(
         name: String,
-        heightCm: Int,
-        weightKg: Double,
+        gender: String,
         age: Int,
-        dailyStepTarget: Int
+        weightKg: Double,
+        heightCm: Double,
+        fitnessGoal: String,
+        dailyStepGoal: Int,
+        dailyCalorieGoal: Int
     ) {
         val currentProfile = _uiState.value.userProfile ?: return
         if (_uiState.value.isSavingProfile) return
@@ -103,16 +106,19 @@ class ProfileViewModel @Inject constructor(
             val result = authRepository.updateUserProfile(
                 uid = currentProfile.uid,
                 name = name.trim(),
-                heightCm = heightCm,
-                weightKg = weightKg,
+                gender = gender.trim(),
                 age = age,
-                dailyStepTarget = dailyStepTarget
+                weightKg = weightKg,
+                heightCm = heightCm,
+                fitnessGoal = fitnessGoal,
+                dailyStepGoal = dailyStepGoal,
+                dailyCalorieGoal = dailyCalorieGoal
             )
             result.onSuccess {
                 _uiState.update {
                     it.copy(
                         isSavingProfile = false,
-                        snackbarMessage = "Profil berhasil disimpan."
+                        snackbarMessage = "Profil & target harian berhasil disimpan."
                     )
                 }
             }.onFailure { throwable ->

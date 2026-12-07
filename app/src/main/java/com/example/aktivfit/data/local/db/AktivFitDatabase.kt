@@ -27,7 +27,7 @@ import com.example.aktivfit.data.local.db.entity.WorkoutEntity
         CoachingProgressEntity::class,
         WorkoutEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(WorkoutTypeConverters::class)

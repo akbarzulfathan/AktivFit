@@ -26,10 +26,25 @@ interface AuthRepository {
     suspend fun updateUserProfile(
         uid: String,
         name: String,
-        heightCm: Int,
-        weightKg: Double,
+        gender: String,
         age: Int,
-        dailyStepTarget: Int
+        weightKg: Double,
+        heightCm: Double,
+        fitnessGoal: String,
+        dailyStepGoal: Int,
+        dailyCalorieGoal: Int
+    ): Result<Unit>
+
+    suspend fun completeOnboarding(
+        uid: String,
+        name: String,
+        gender: String,
+        age: Int,
+        weightKg: Double,
+        heightCm: Double,
+        fitnessGoal: String,
+        dailyStepGoal: Int,
+        dailyCalorieGoal: Int
     ): Result<Unit>
 
     suspend fun updateProfilePhotoUrl(uid: String, photoUrl: String): Result<Unit>

@@ -55,6 +55,7 @@ class FirestoreAdminRepository @Inject constructor(
                 "caloriesPerMinute" to item.caloriesPerMinute,
                 "description" to item.description.trim(),
                 "isOutdoor" to item.isOutdoor,
+                "imageUrl" to item.imageUrl.trim(),
                 "createdAt" to timestamp
             )
             docRef.set(payload).await()
@@ -217,6 +218,7 @@ class FirestoreAdminRepository @Inject constructor(
         caloriesPerMinute = getLong("caloriesPerMinute")?.toInt() ?: 6,
         description = getString("description").orEmpty(),
         isOutdoor = getBoolean("isOutdoor") ?: true,
+        imageUrl = getString("imageUrl").orEmpty(),
         createdAt = getLong("createdAt") ?: 0L
     )
 

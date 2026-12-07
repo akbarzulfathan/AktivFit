@@ -20,6 +20,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +52,7 @@ import com.example.aktivfit.ui.screens.coaching.WarmUpAndCoachingViewModel
 import com.example.aktivfit.ui.screens.explore.ExploreVenuesScreen
 import com.example.aktivfit.ui.screens.home.HomeScreen
 import com.example.aktivfit.ui.screens.ocr.OcrScanScreen
+import com.example.aktivfit.ui.screens.onboarding.OnboardingSetupScreen
 import com.example.aktivfit.ui.screens.profile.ProfileScreen
 import com.example.aktivfit.ui.screens.shop.ShopScreen
 import com.example.aktivfit.ui.screens.workout.ActiveWorkoutScreen
@@ -58,6 +61,7 @@ import com.example.aktivfit.ui.theme.AktivFitTheme
 
 private const val ROUTE_AUTH_LOGIN = "auth_login"
 private const val ROUTE_AUTH_REGISTER = "auth_register"
+private const val ROUTE_ONBOARDING_SETUP = "onboarding_setup"
 private const val ROUTE_ADMIN_DASHBOARD = "admin_dashboard"
 private const val ROUTE_OCR_SCAN = "ocr_scan"
 private const val ROUTE_HISTORY_ANALYTICS = "history_analytics"
@@ -97,14 +101,16 @@ fun AktivFitNavHost(
         }
 
         is AuthSessionState.Authenticated -> {
-            MainAppNavHost(
-                userProfile = authSessionState.userProfile,
-                themeMode = themeMode,
-                isDarkTheme = isDarkTheme,
-                onToggleTheme = onToggleTheme,
-                onSelectThemeMode = onSelectThemeMode,
-                modifier = modifier
-            )
+            key(authSessionState.userProfile.uid) {
+                MainAppNavHost(
+                    userProfile = authSessionState.userProfile,
+                    themeMode = themeMode,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onSelectThemeMode = onSelectThemeMode,
+                    modifier = modifier
+                )
+            }
         }
     }
 }
@@ -211,6 +217,27 @@ private fun MainAppNavHost(
     val currentRoute = backStackEntry?.destination?.route
     val bottomBarRoutes = AktivFitDestination.entries.map { it.route }.toSet()
     val showBottomBar = currentRoute in bottomBarRoutes
+    val initialStartDestination = remember {
+        if (userProfile.isOnboardingCompleted) {
+            AktivFitDestination.HOME.route
+        } else {
+            ROUTE_ONBOARDING_SETUP
+        }
+    }
+
+    // Jika status profil berubah menjadi belum onboarding (mis. dokumen baru sinkron),
+    // arahkan ke onboarding_setup. Navigasi selesai ke HOME tetap hanya dipicu oleh
+    // callback `onOnboardingCompleted` setelah `completeOnboarding(...)` sukses tersimpan.
+    LaunchedEffect(userProfile.isOnboardingCompleted, currentRoute) {
+        if (!userProfile.isOnboardingCompleted && currentRoute != null && currentRoute != ROUTE_ONBOARDING_SETUP) {
+            navController.navigate(ROUTE_ONBOARDING_SETUP) {
+                popUpTo(navController.graph.id) {
+                    inclusive = true
+                }
+                launchSingleTop = true
+            }
+        }
+    }
 
     val navigateToTab: (AktivFitDestination) -> Unit = { destination ->
         if (currentRoute != destination.route) {
@@ -295,9 +322,22 @@ private fun MainAppNavHost(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = AktivFitDestination.HOME.route,
+            startDestination = initialStartDestination,
             modifier = Modifier.fillMaxSize()
         ) {
+            composable(route = ROUTE_ONBOARDING_SETUP) {
+                OnboardingSetupScreen(
+                    onOnboardingCompleted = {
+                        navController.navigate(AktivFitDestination.HOME.route) {
+                            popUpTo(ROUTE_ONBOARDING_SETUP) {
+                                inclusive = true
+                            }
+                            launchSingleTop = true
+                        }
+                    }
+                )
+            }
+
             composable(route = AktivFitDestination.HOME.route) { entry ->
                 val deletedMessage by entry.savedStateHandle
                     .getStateFlow<String?>(KEY_WORKOUT_DELETED_MESSAGE, null)
